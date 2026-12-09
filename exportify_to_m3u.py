@@ -14,6 +14,8 @@ Sostituisce il vecchio script crontab. Migliorie:
   - nomi asiatici: NAME_TRANSLATIONS (traduzione/forma inglese ufficiale), NAME_FIXES,
     traduzione inglese automatica sopra soglia, poi romanizzazione fonetica pykakasi/Hangul
     e traslitterazione cirillica (es. Я сошла с ума -> Ya soshla s uma); l'inglese prevale
+  - compilation multi-artista: raggruppa album divisi in cartelle per artista, mantiene
+    ARTIST per traccia e scrive l'elenco completo dei contributor in ALBUMARTIST(S)
   - matching: esatto (artista,album,titolo) -> esatto (artista,titolo) ->
     primo artista -> contenimento -> fuzzy difflib entro l'artista
   - report .missing.txt accanto a ogni playlist
@@ -44,7 +46,7 @@ Navidrome (disattivabile con --no-scan, e saltato con --dry-run).
   Sono integrate anche utilita' esterne opzionali: --fix-flac-safe ripara i nomi .flac.flac,
   --lidarr-folder-fix riallinea i path artisti Lidarr, --lidarr-import-slskd lancia l'import slskd,
   --lidarr-sync aggiunge e monitora in Lidarr tutti gli album ancora mancanti nei CSV attivi,
-  --lb-dedup controlla i doppi ascolti ListenBrainz. --all include --lidarr-sync e importa gli eventuali download slskd presenti nello staging host.
+  --lb-dedup controlla i doppi ascolti ListenBrainz. --all include --lidarr-sync e importa gli eventuali download slskd; date_heal è esaustiva; album_type_sync usa prima i tag esistenti e completa i tipi mancanti con MusicBrainz e cataloghi gratuiti.
 
   Una run SENZA opzioni fa, in ordine:
     a. (con --fetch; --all lo accende da solo se esistono sessioni salvate) scarica gli zip
@@ -183,7 +185,9 @@ Navidrome (disattivabile con --no-scan, e saltato con --dry-run).
 
   --- Scegliere cosa fare ---------------------------------------------------
   (nessuna opzione)     pipeline playlist completa (vedi 1).
-  --all                 TUTTE le fasi in ordine: fix-owners, dedupe-playlists,
+  --all                 TUTTE le fasi in ordine; date_heal MusicBrainz esaustivo; album type:
+                        tag esistenti prima, poi MusicBrainz, quindi consenso Deezer +
+                        TheAudioDB per i soli album senza un tag valido:
                         dedupe-releases, dedupe-tracks, mp3-vs-flac, fix-collab-artists,
                         flac-16bit, clean-empty, poi playlist+tag, poi star-liked, scan.
                         Le fasi distruttive restano a secco senza --apply. Se esistono
@@ -313,21 +317,21 @@ Navidrome (disattivabile con --no-scan, e saltato con --dry-run).
   --compare FILE1 FILE2 confronta due file audio (durate + forma d'onda) e dice se sono
                         la stessa incisione.
   --build-spotify-proxies
-                        crea MP3 proxy compatti (default 32k mono) per gli album di SPOTIFY_LOCAL_PROXY.albums
-                        e auto_albums; non modifica i FLAC. Aggiorna anche il manifest dei preferiti
-                        Navidrome e la playlist locale liked.m3u quando l'API Navidrome e' disponibile.
+                        crea MP3 proxy compatti per gli album manuali e per i file Navidrome
+                        non supportati da Spotify Local Files e non rappresentati negli export Exportify;
+                        non modifica i sorgenti audio. Il manifest rimappa poi le righe spotify:local
+                        al file originale Navidrome quando viene rigenerata la playlist M3U.
   --sync-proxy-favorites
                         rilegge i preferiti (cuore) di Navidrome e aggiorna la lista proxy liked.m3u;
                         preview predefinita, --apply scrive i file. Non puo' creare una playlist Spotify
                         nativa automaticamente: Spotify Web API non supporta l'aggiunta di file locali.
   --sync-spotify-proxy-config
-                        confronta gli album della libreria con il catalogo Spotify (market da
-                        SPOTIFY_LOCAL_PROXY.market). Di default fa un dry-run: scrive report e
-                        JSON proposta, non modifica exportify_names.json; --apply aggiorna auto_albums.
-                        Richiede SPOTIFY_CLIENT_ID/SECRET nel .env per le query non in cache.
-  --proxy-limit N       limita a N album nuovi da interrogare (scan parziale additivo, default: tutti).
-  --proxy-force-refresh ignora la cache del catalogo Spotify e rifà le query.
-  --proxy-report FILE   percorso del report per --sync-spotify-proxy-config.
+                        confronta tutto l'inventario audio Navidrome non supportato con le tracce
+                        presenti nei CSV Exportify correnti; non usa Spotify API/OAuth.
+                        Dry-run predefinito; --apply aggiorna il registro auto_tracks nel JSON.
+  --proxy-limit N       limita a N file audio locali non supportati da controllare (rende parziale la scansione).
+  --proxy-force-refresh legacy: accettato per compatibilita'; non ha effetto sul confronto Exportify.
+  --proxy-report FILE   legacy: ignorato; il report viene scritto solo nel log e2m.
   --album TESTO         con --fix-collab-artists/--check-albums: solo gli album il cui nome
                         contiene TESTO.
 
@@ -405,6 +409,12 @@ Navidrome (disattivabile con --no-scan, e saltato con --dry-run).
     lo script elenca le voci di SKIP_PLAYLISTS senza nessun CSV corrispondente: controlla
     come e' scritto il nome.
   - Un brano che c'e' in libreria risulta 'mancante': --explain "ARTISTA|||ALBUM|||TITOLO".
+  - `--all` esegue `date_heal` in modalità MusicBrainz esaustiva e `album_type_sync`.
+    Quest'ultima conserva la priorità dei tag audio esistenti; solo quando nessuna traccia
+    ha un tipo valido prova il release-group MusicBrainz e, come fallback, richiede
+    accordo tra Deezer e TheAudioDB. Un outage MusicBrainz mette in pausa le date, ma
+    non blocca il tentativo sui due cataloghi gratuiti.
+    Per eseguire soltanto queste fasi usa `python3 exportify_to_m3u.py --metadata-exhaustive`.
   - Controlla sempre il log della run (logs/) e i messaggi [ERRORE] / [!].
 
 ==============================================================================
@@ -1895,6 +1905,414 @@ Novita' 0.153 (README operativo, inizializzazione env e changelog cronologico):
     e non sovrascrive file env gia' presenti.
   - Documentata la separazione fra env.example condivisibile e env/.env privato, con istruzioni
     per il .gitignore e per configurare le proprie credenziali e i percorsi host.
+Novita' 0.154 (metadata MusicBrainz realmente incrementali e album type validati):
+  - date_heal raggruppa i file per album logico (anche CD1/CD2) e non interroga due volte
+    lo stesso album multi-disco. Cerca l'anno originale solo quando ORIGINALDATE manca in
+    almeno una traccia; il cursore persistente riprende dal punto raggiunto se MusicBrainz
+    interrompe temporaneamente le richieste.
+  - album_type_sync distingue i tipi MusicBrainz validi da valori corrotti/troncati come
+    "a" ed "e". Scarta i valori non riconosciuti, mantiene i tipi secondari validi e applica
+    la priorita' issue #26; un solo valore canonico viene scritto su tutte le tracce.
+  - Il circuit breaker MusicBrainz e' ora half-open: dopo il backoff consente una nuova prova,
+    e album_type_sync non resta bloccato per tutta la run solo perche' date_heal ha incontrato
+    un 429/503. Gli errori transitori espongono il motivo e il tempo di attesa.
+  - Le fasi metadata usano cursori round-robin persistenti: quando MusicBrainz e' offline,
+    l'elaborazione locale continua a budget limitato e la run successiva riprende dagli album
+    non ancora tentati, evitando che i primi nomi in ordine alfabetico monopolizzino i retry.
+  - Corretto il half-open tra fasi: il contatore di errori non blocca piu' album_type_sync
+    dopo che il cooldown e' scaduto. Ogni fase verifica anche il backoff Retry-After globale,
+    quindi puo' fare una nuova richiesta reale appena il servizio e' di nuovo interrogabile.
+  - Il resolver MusicBrainz accetta titoli equivalenti dopo la rimozione conservativa dei
+    qualificatori di edizione e prova il nome artista della cartella quando il tag ARTIST
+    e' un credito traccia/feat e non il vero album artist.
+  - Le cache probe vengono migrate a v6, cosi' i vecchi valori di album type potenzialmente
+    incompleti vengono riletti dai file invece di essere riutilizzati indefinitamente.
+
+Novita' 0.155 (modalita' metadata esaustiva con retry senza budget):
+  - Nuovo comando standalone --metadata-exhaustive: esegue date_heal e album_type_sync
+    sull'intera libreria, poi uno scan Navidrome incrementale; non avvia playlist, dedupe, Lidarr,
+    artwork o proxy Spotify.
+  - In questa modalita' ogni lookup MusicBrainz transitorio (503/429/5xx, timeout o rete giu')
+    viene ritentato fino a una risposta; si attende il Retry-After e il backoff globale, senza
+    i budget offline di 100/200 album e senza saltare il resto della libreria.
+  - Le richieste restano seriali e rispettano il limiter condiviso da 1,2 secondi; la modalita'
+    esaustiva non aumenta la frequenza e non puo' forzare MusicBrainz a restituire un record.
+  - Le cache negative precedenti vengono ricontrollate una volta nella run esaustiva; i no-match
+    confermati vengono riutilizzati nelle fasi successive della stessa run per evitare query doppie.
+    Un no-match valido resta distinto da un errore temporaneo e viene riportato come irrisolto.
+  - Checkpoint atomici ogni 10 album per salvare cache e cursori; Ctrl-C interrompe l'attesa in
+    sicurezza e la run successiva riprende dai risultati gia' salvati.
+
+Novita' 0.159 (matching basato anche sui tag audio + album type singolo):
+  - album_type_sync ora preferisce SEMPRE il tipo appena verificato da MusicBrainz al valore
+    precedente, quindi sostituisce i tag obsoleti invece di far vincere una vecchia Compilation/
+    Live/Single per priorita'. Ogni file viene riscritto con un solo valore canonico.
+  - Per OGG/OGA/OPUS i commenti Vorbis vengono sostituiti direttamente con Mutagen, eliminando
+    anche alias e valori ripetuti; MP3, M4A/MP4 e FLAC mantengono la rimozione completa dei frame/
+    campi precedenti prima di scrivere il nuovo valore. Gestiti anche i vecchi alias plurali
+    MUSICBRAINZ_ALBUM_TYPES / TXXX:MusicBrainz Album Types.
+  - L'indice playlist integra TITLE/ARTIST/ALBUM letti dai tag audio, non soltanto il nome file e
+    la cartella: recupera tracce con filename generici o non standard. La cache indice passa a v11 e rileva anche i cambi ai file/tag tramite size, mtime e ctime.
+  - Ogni candidato con ARTIST/ARTISTS tag esplicito viene verificato contro il credito artista
+    richiesto; un file mal collocato non puo' piu' fingersi Freddie Gibbs/Kendrick Lamar solo
+    perche' si trova sotto la cartella omonima.
+  - Rimosso il matching per contenimento arbitrario del titolo: 'These Walls' non puo' trovare
+    'Beyond These Walls' e '1985' non puo' trovare '1985 (BFS Version)'. Restano ammesse soltanto
+    differenze dovute a qualificatori di versione riconosciuti (Live/Remaster/Extended ecc.).
+  - --explain mostra il filtro del credito artista; i candidati scartati per artista discordante
+    sono distinguibili dagli effettivi no-match.
+  - L'indice viene invalidato anche quando cambiano size/mtime/ctime dei file: la cache non
+    conserva più tag TITLE/ARTIST/ALBUM obsoleti dopo una correzione audio. Versione cache v11.
+  - Audit grezzo dei duplicati MUSICBRAINZ_ALBUMTYPE esteso a FLAC/MP3/M4A/OGG/OPUS; pulisce
+    anche i vecchi alias plurali MUSICBRAINZ_ALBUM_TYPES.
+
+Novita' 0.181 (fonti artwork effettivamente scaricabili + album type da cataloghi gratuiti):
+  - Corretto il filtro URL delle immagini: TheAudioDB e Wikimedia Commons potevano restituire candidati,
+    ma il downloader li rifiutava; ora sono ammessi soltanto HTTPS dai domini ufficiali dei provider,
+    con controllo anche sull'host finale dopo redirect. Le fonti restano indipendenti e servono due
+    immagini concordi tramite hash percettivo prima di salvare una nuova cover.
+  - Wikimedia Commons viene interrogata con un intervallo minimo di 1,1 secondi per ridurre i 429;
+    TheAudioDB mantiene il limite prudente di 2,1 secondi. I guasti temporanei restano ritentabili.
+  - album_type_sync mantiene la priorita dei MUSICBRAINZ_ALBUMTYPE gia' presenti nei file.
+    Quando nessuna traccia ha un tipo valido, recupera primary/secondary type da un release-group
+    MusicBrainz verificato per ID o per artista+titolo; se MusicBrainz e' offline usa Deezer e
+    TheAudioDB soltanto quando entrambi concordano su artista, titolo e tipo. Nessun tipo viene
+    indovinato dal numero di tracce o dal solo nome della cartella.
+  - I lookup album type positivi e i no-match completi sono cacheati separatamente; un errore
+    temporaneo non diventa un risultato negativo. Restano valide le priorita Collection > Soundtrack
+    > Live > Remix > Mixtape > altri tipi validi > Single > EP > Album e la scrittura univoca
+    del tag su tutte le tracce.
+Novita' 0.180 (priorita artwork su tipi mancanti/incoerenti):
+  - La coda artwork considera da riparare anche i MUSICBRAINZ_ALBUMTYPE presenti ma non canonici o discordanti tra tracce, non soltanto quelli assenti.
+  - La priorità album type considera cover assente usando soltanto immagini album, ignorando eventuali artist.jpg nella cartella.
+  - Rimossi i vecchi resolver di album type che interrogavano MusicBrainz; aggiornato l'help CLI: il limite di outage riguarda soltanto date_heal.
+  - album_type_sync non interroga piu' MusicBrainz: legge soltanto MUSICBRAINZ_ALBUMTYPE gia'
+    presente nei file, seleziona il valore con la priorita' configurata (Collection > Soundtrack
+    > Live > Remix > Mixtape > altri tipi validi > Single > EP > Album) e lo propaga a tutto l'album.
+    Se nessuna traccia contiene un tipo valido, non inventa un'etichetta e lo segnala.
+  - In --all la normalizzazione album type viene eseguita sempre, anche quando date_heal si mette
+    in pausa per outage MusicBrainz; tra gli album con tag da normalizzare vengono prima quelli
+    senza copertina.
+  - Corretto il filtro artwork: usa ALBUMARTIST/ALBUMARTISTS come identita' dell'album, non il
+    credito ARTIST/ARTISTS della singola traccia. Se ALBUMARTIST manca, un ARTIST ospite/compositore
+    non e' piu' un veto quando titolo album e cartella coincidono.
+  - Riconosciute le sottocartelle CD/Disc/Vinyl, Digital Media 01, Cassette 01 e 12 Vinyl 02;
+    normalizzati anche suffissi soundtrack/OST, anno e codici catalogo fisici nei nomi cartella.
+  - Le ricerche artwork con copertina assente danno precedenza agli album che non hanno anche
+    MUSICBRAINZ_ALBUMTYPE. Le fonti restano Apple/iTunes, Deezer, TheAudioDB e Wikimedia Commons,
+    con Cover Art Archive/MusicBrainz quando esistono ID affidabili; tutte senza API a pagamento.
+  - Rimossa la verifica artwork basata su Spotify Search/OAuth. La cache artwork passa a v11:
+    i vecchi risultati negativi vengono riprovati una volta dopo le correzioni di identita'/fonti;
+    il retry predefinito scende da 14 a 7 giorni.
+
+Novita' 0.178 (proxy senza Spotify Developer API):
+  - Rimossa la dipendenza da Spotify Search/OAuth per la generazione dei proxy automatici.
+    Il confronto usa le URI `spotify:track:` gia' presenti nei CSV Exportify estratti per
+    tutti gli utenti; le URI `spotify:local:` vengono ignorate per non contare i proxy come
+    brani del catalogo. I FLAC/altri formati non supportati non presenti nell'insieme dei
+    track esportati diventano candidati MP3 32k mono.
+  - Report e configurazione descrivono correttamente il dato: assente dagli export Exportify,
+    non prova assoluta di assenza dal catalogo Spotify globale (Exportify esporta playlist,
+    non l'intero catalogo). Un CSV non valido, senza Track URI o senza righe spotify:track
+    rende la scansione incompleta e blocca nuove classificazioni negative.
+  - auto_tracks_catalog_version=2 separa il nuovo confronto Exportify dai registri precedenti;
+    il manifest accetta le versioni 1 e 2 per il rimappaggio MP3 -> sorgente Navidrome.
+  - --sync-spotify-proxy-config --apply aggiorna prima gli export via sessioni Exportify salvate,
+    poi estrae i CSV e calcola la differenza; senza sessione usa esplicitamente l'ultimo snapshot.
+
+Novita' 0.177 (pulizia dei vecchi report proxy autonomi):
+  - Oltre a non creare nuovi `spotify_proxy_sync_*.txt`, la pulizia iniziale rimuove anche
+    i report proxy sidecar lasciati dalle versioni precedenti: il report completo resta
+    nel solo log giornaliero e2m.
+
+Novita' 0.176 (lookup inverso riservato alle URI spotify:local):
+  - Il manifest proxy MP3 -> file originale viene consultato soltanto quando il CSV contiene
+    una URI `spotify:local:`. Le tracce del catalogo Spotify seguono sempre il matcher normale,
+    anche se artista/album/titolo coincidono con una voce del manifest.
+  - Aggiornati help CLI, commenti e docstring per descrivere il flusso reale: inventario Navidrome
+    non supportato -> verifica nel catalogo Spotify -> MP3 proxy -> URI locale Exportify -> FLAC.
+
+Novita' 0.175 (proxy Spotify catalog-aware e round-trip MP3 -> FLAC):
+  - Cambiata la sorgente di verità: la scansione ora parte dall'intero catalogo Navidrome e
+    interroga Spotify Search per traccia/artista nel market configurato. Non usa più le righe
+    mancanti dei CSV Exportify come lista proxy: quelle righe riguardano il catalogo E2M,
+    non l'assenza del brano dal catalogo Spotify.
+  - Crea proxy MP3 a basso bitrate soltanto per file audio non supportati da Spotify Local Files
+    e assenti dal catalogo Spotify; MP3/MP4/M4P nativi vengono esclusi. La query Spotify usa
+    paginazione limit=10, cache per artista/market e fallback track+artist quando un artista
+    supera il limite di risultati. Le scansioni API/DB incomplete non autorizzano la pulizia.
+  - Ogni nuovo manifest entry collega il proxy MP3 al percorso originale. report_missing e
+    process_csv consultano il manifest esclusivamente per righe CSV con URI `spotify:local:`;
+    una normale traccia Spotify non viene mai rimpiazzata solo perche' ha metadati uguali.
+    Le M3U scrivono il file originale Navidrome (FLAC incluso), mai il proxy MP3. Il fallback
+    per artista+titolo è consentito solo se
+    esiste un'unica sorgente originale.
+  - auto_tracks_catalog_version=1 distingue i risultati reali Spotify Search dalle vecchie
+    auto_tracks v0.169-v0.174, che vengono ignorate finché non sostituite da una scansione
+    catalog-aware. Il report rimane incorporato nell'unico log e2m.
+
+Novita' 0.174 (unico log per la riconciliazione proxy):
+  - Il report completo Spotify Local Proxy resta incorporato nel log giornaliero e2m; non viene
+    più creato `spotify_proxy_sync_*.txt`. L'opzione legacy `--proxy-report` è ancora accettata
+    per compatibilità, ma ignorata con un avviso: non genera file aggiuntivi.
+  - Il valore `report` restituito dalla riconciliazione indica il log e2m attivo, non un sidecar.
+
+Novita' 0.173 (snellimento codice proxy legacy):
+  - Rimossi i due writer Vorbis specializzati non piu' chiamati: il writer generico gestisce gia'
+    tutti i campi usati dallo script, evitando tre implementazioni parallele di copia/tag.
+  - Rimossi cache e scanner legacy per il discovery di album via Spotify Search, non piu' usati
+    dal flusso proxy basato su Exportify/Navidrome. Mantenuti token e Search API per il matcher
+    artwork Spotify ancora attivo.
+
+Novita' 0.172 (registro proxy parziali sicuro e pulizia del codice):
+  - Il TypeError delle playlist e' coperto anche per input legacy: il normalizzatore accetta
+    coppie (utente, playlist), stringhe, dizionari e liste persistite senza perdere i riferimenti.
+  - Aggiunto SPOTIFY_LOCAL_PROXY.auto_tracks_complete, gestito automaticamente. Un batch,
+    una scansione limitata, tracce ambigue o percorsi/tag non verificabili marcano il registro
+    come incompleto; in queste condizioni il builder conserva i proxy precedenti e non li pota.
+    Solo una scansione completa e verificabile puo' dichiarare il registro autorevole e rimuovere
+    proxy automatici non piu' presenti. Evita cancellazioni dopo scansioni parziali.
+  - Il report proxy registra il motivo per cui una scansione resta parziale. Le playlist vengono
+    normalizzate una sola volta prima di essere scritte nel report e nel JSON.
+  - Un vecchio auto_tracks senza flag di completezza viene considerato NON autorevole; serve
+    una nuova riconciliazione completa prima che il builder possa potare i proxy automatici.
+  - Snellita la query del catalogo Navidrome: i path vengono risolti soltanto per i candidati
+    col titolo compatibile; titolo, mount e probe restano indicizzati/cacheati per la run.
+  - Eliminato un controllo irraggiungibile nella divisione dei crediti artista; semplificato il
+    fallback CAA senza cambiare la gestione dei 404/timeout.
+
+Novita' 0.171 (proxy Navidrome riparati e riconciliazione piu' efficiente):
+  - Corretto il TypeError nella riconciliazione proxy: le playlist mancanti sono coppie
+    (utente, playlist), ora convertite in etichette leggibili prima del report e del JSON.
+    Nel run v0.170 il matching delle 1836 tracce era terminato, ma l'errore nel report ha
+    impedito di salvare auto_tracks; per questo non era stato creato alcun proxy automatico.
+  - La ricerca proxy carica ancora il catalogo media_file una sola volta, ma risolve i path host
+    soltanto per i candidati con titolo compatibile, evitando migliaia di stat/is_file inutili.
+    La cache probe condivisa evita ulteriori letture tag ripetute.
+  - Rimossi dalla query proxy i campi DB non utilizzati; --proxy-force-refresh resta accettato
+    per compatibilita', ma informa che non esiste piu' una cache Spotify da forzare.
+  - Il builder riconosce le tracce automatiche non piu' presenti nel registro completo e rimuove
+    soltanto i relativi MP3 generati e tracciati nel manifest; i proxy manuali/album non vengono toccati.
+
+Novita' 0.170 (riparazione RELEASEDATE reale e identita' cartelle OST/DLC):
+  - Corretto un bug introdotto nel probe: ffprobe normalizza sia ID3 TDRC (data di registrazione)
+    sia TDRL (data di pubblicazione) nel generico `date`. Da v0.170 Mutagen legge i frame ID3
+    separatamente: TDRC resta DATE, TDRL diventa RELEASEDATE; TYER resta YEAR. Per M4A/MP4
+    RELEASEDATE viene letto dall'atomo nativo ©day. Un generico DATE non viene piu' promosso a
+    RELEASEDATE: e' una distinzione essenziale per il PID Album di Navidrome.
+  - La cache probe passa da v6 a v7 per rileggere i frame reali di tutti i file; la firma della
+    cache di riparazione gruppi passa da v4 a v5, cosi' i gruppi precedentemente segnati come
+    tentati vengono rivalutati anche se i vecchi valori sintetici sembravano gia' corretti.
+  - La riparazione dei duplicati puo' ora propagare il RELEASEDATE ricavato dal gruppo Navidrome
+    ai file che ne sono privi, scrivendo TDRL nei MP3 senza modificare DATE/TDRC o l'audio.
+  - Riconosciuti gli alias di cartella OST, DLC e le annotazioni di formato come [FLAC]: non
+    vengono piu' scambiati per titoli album discordanti quando il tag ALBUM identifica la stessa
+    pubblicazione (es. Mario Kart 8, Breath of the Wild, Tears of the Kingdom, Wii System).
+
+Novita' 0.169 (proxy track-level senza OAuth Spotify, riconciliazione Navidrome multi-libreria):
+  - Rimossa la dipendenza da SPOTIFY_CLIENT_ID/SECRET per i proxy automatici: le righe Spotify
+    arrivano dagli stessi CSV/ZIP Exportify usati per fetch e playlist; nessuna Search API viene chiamata.
+  - --sync-spotify-proxy-config confronta i brani mancanti nei CSV con media_file del DB Navidrome
+    in sola lettura. Crea auto_tracks solo quando titolo esatto e credito track ARTIST/ARTISTS
+    coincidono; un ARTIST discordante e' un veto e ALBUMARTIST/cartella non possono sostituirlo.
+  - Risoluzione path Navidrome multi-libreria tramite docker inspect dei bind mount, ND_MUSIC_ROOT
+    e ND_MUSIC_ROOTS (/music=/host/path;/music3=/other/path); i file possono stare fuori dal root E2M.
+  - --build-spotify-proxies genera anche MP3 dedicati in _missing_tracks con i metadati Spotify
+    originali (artista brano, album, titolo), preserva i sorgenti e integra i proxy nel manifest/favorites.
+  - Le scansioni parziali conservano le precedenti auto_tracks non rivalutate; il report completo
+    viene incorporato nel log e2m e resta disponibile anche come file separato.
+  - Le vecchie liste albums/auto_albums restano supportate; market/catalog_cache_days e
+    --proxy-force-refresh sono mantenuti solo per compatibilita' e non governano piu' i proxy nuovi.
+
+Novita' 0.168 (riparazione albumartist singleton, proxy diagnostics e timeout MusicBrainz):
+  - album_unify rileva un singolo file audio in una cartella artista quando ARTIST/ARTISTS
+    contraddice il nome cartella ma ALBUM corrisponde alla cartella release e ALBUMARTIST
+    punta soltanto al folder artist. In quel caso corregge ALBUMARTIST e ALBUMARTISTS col
+    credito reale della traccia, senza toccare ARTIST/ARTISTS o sovrascrivere un altro albumartist.
+  - OGG/OGA/OPUS usano Mutagen per aggiornare i commenti Vorbis direttamente, mantenendo lo
+    stream audio intatto; evita il fallback di ricodifica FFmpeg che nel log v0.167 falliva
+    su un file OPUS per encoder libopus non disponibile.
+  - Spotify proxy sync individua i placeholder vuoti per client ID/secret, non avvia query
+    senza credenziali, marca le voci come NOT CHECKED e conta un solo errore globale. Se OAuth
+    rifiuta credenziali non valide interrompe le query, ma conserva le cache fresche successive.
+  - Il report completo Spotify Local Proxy (non soltanto le prime 13 righe) viene incorporato
+    nel log e2m tra marker; il report separato resta disponibile per consultazione.
+  - Timeout MusicBrainz/Cover Art Archive artwork portato a 60s separati dal timeout degli
+    altri cataloghi; album_type_sync usa 60s per lookup MusicBrainz. Entrambi sono configurabili
+    con MISSING_ARTWORK_MUSICBRAINZ_TIMEOUT e ALBUM_TYPE_MUSICBRAINZ_TIMEOUT (10–300s).
+  - I valori vuoti già esportati non bloccano più valori non vuoti presenti nei successivi file
+    env; i valori non vuoti già impostati dal processo mantengono la precedenza.
+  - Cache indice v18 per invalidare gli esiti di matching dopo le nuove regole di identità.
+
+Novita' 0.167 (proxy anticipati, scansione album tag-aware e matching artista fail-closed):
+  - In --all la sincronizzazione Spotify e la generazione proxy avvengono PRIMA della lunga fase
+    artwork: la run non deve completare tutte le verifiche cover prima di aggiornare albums/proxy.
+  - Le scansioni Spotify incomplete sono additive: mantengono gli auto_albums precedenti non
+    verificati e aggiungono i not_found confermati; solo una scansione completa puo' rimuovere
+    automaticamente voci che Spotify ha ritrovato.
+  - La scansione album legge i tag audio, scarta tracce con ALBUM discordante e non attribuisce
+    al folder artist una traccia con ARTIST esplicito incompatibile; usa ALBUMARTIST solo se
+    coerente con ARTIST. I file mal collocati non generano album proxy falsi.
+  - Corretto il calcolo della cartella album nelle strutture profonde: sottocartelle non-disc
+    restano sotto il primo livello album invece di diventare falsi album separati.
+  - Il matcher playlist conserva un vincolo artista anche quando il parser non riesce a
+    canonicalizzare un ARTIST esplicito: nessun fallback silenzioso al nome della cartella.
+  - Rimosso il fuzzy artist fallback quando esiste un credito ARTIST/ARTISTS esplicito:
+    le varianti bilingui/alias gia' indicizzate restano supportate, ma un tag discordante e' un veto.
+  - Cache indice v17 e cache catalogo Spotify v2 per invalidare identita' e ricerche precedenti.
+  - Query Spotify Search allargate da 10 a 50 risultati per ridurre i falsi not_found da pagine corte.
+
+Novita' 0.166 (proxy durante --all e verifica rigorosa dell'identita' delle tracce):
+  - --all esegue sempre anche build_spotify_local_proxies quando SPOTIFY_LOCAL_PROXY.enabled=true,
+    indipendentemente da auto_sync. auto_sync=false salta solo il confronto col catalogo Spotify;
+    gli album gia' in albums/auto_albums vengono comunque convertiti. Con --apply i proxy vengono
+    creati/aggiornati; senza --apply la fase resta una preview. Corretto anche il conteggio fasi.
+  - artist_names corregge ALBUMARTIST dai filename confermati ma non sovrascrive piu' ARTIST/ARTISTS
+    individuali, neppure quando piu' filename terminano col nome cartella. Il matcher mantiene il
+    credito audio esplicito come autorita': una traccia Warface, Mish non diventa Joey Valence & Brae
+    perche' e' stata messa nella sua cartella. Cache indice v16.
+  - Il builder Spotify verifica ogni file anche nelle cartelle con corrispondenza esatta: ALBUM
+    deve corrispondere al titolo richiesto e ARTIST/ARTISTS deve corrispondere all'artista richiesto;
+    ALBUMARTIST e' usato soltanto quando manca il credito traccia. File contraddittori vengono
+    esclusi e registrati nel log invece di entrare nei proxy Local Files.
+  - La fase artwork verifica ALBUM e credito artista di ogni traccia prima di propagare o incorporare
+    cover comuni. Una traccia estranea in una cartella album non riceve la cover dell'album.
+  - Test di regressione per il falso match CAN'T STOP NOW / CAN'T STOP US NOW, per i crediti artista
+    discordanti nel proxy e per l'esclusione delle tracce estranee dall'artwork.
+
+Novita' 0.165 (catalogo proxy Local Files completo nel campo albums):
+  - --sync-spotify-proxy-config aggiunge gli album locali non trovati su Spotify direttamente a
+    SPOTIFY_LOCAL_PROXY.albums, insieme alle voci manuali come Exmilitary. auto_albums resta come
+    sottoinsieme di tracciamento per distinguere le voci automatiche e rimuoverle se un controllo
+    successivo trova l'album nel catalogo. Il builder continua a deduplicare entrambe le liste.
+  - I vecchi auto_albums vengono riconosciuti come automatici anche dopo essere stati pubblicati
+    in albums: una scansione completa può quindi aggiornare/rimuovere solo le voci gestite, senza
+    trattarle erroneamente come override manuali. I batch --proxy-limit restano additivi.
+  - Il dry-run e il report mostrano anche la lista completa proposta in albums; nessuna modifica
+    al JSON attivo avviene senza --apply. Gli album con match ambiguo restano in revisione e non
+    vengono aggiunti automaticamente, per evitare duplicati di album già presenti su Spotify.
+
+Novita' 0.164 (ricomposizione album multi-artista confermata dagli export Spotify):
+  - La fase compilation_albumartists legge la raccolta saved_albums.csv e i CSV attivi delle
+    playlist Exportify, che contengono il credito Album Artist Name(s). Quando un album salvato
+    o presente in una playlist elenca piu' artisti e le cartelle locali corrispondono a quegli artisti,
+    con suffisso artista verificato su ogni filename, usa quel credito esplicito come prova
+    sufficiente per unire le cartelle anche se ARTIST contiene crediti specifici/ospiti e
+    MusicBrainz e' temporaneamente indisponibile.
+  - Il caso PACIFIC (Haruomi Hosono, Shigeru Suzuki, Tatsuro Yamashita) non dipende piu' da
+    un marker OST/Compilation, da numeri traccia globali o dal fatto che ARTIST coincida
+    nella maggioranza dei file con il nome della cartella. L'omonimo 808 State - Pacific
+    resta escluso perche' il suo artista non e' nella riga Spotify.
+  - ALBUMARTIST/ALBUMARTISTS usa la lista album-level completa da Spotify, mentre ARTIST/
+    ARTISTS conserva i crediti individuali delle canzoni. I filename possono riempire solo
+    ARTIST vuoti/generici se la corrispondenza col nome cartella e' verificata su tutti i file.
+  - Aggiunti test di regressione per PACIFIC su tre cartelle, il filtro dell'omonimo 808 State,
+    l'idempotenza e la conservazione dei crediti individuali. L'evidenza viene letta sia da
+    saved_albums.csv sia dagli export track delle playlist, senza dipendere da MusicBrainz.
+
+Novita' 0.163 (ricomposizione album compilation multi-artista):
+  - Nuova fase compilation_albumartists dopo album_unify: riconosce le stesse compilation
+    distribuite in cartelle separate per artista (es. PACIFIC e Furi OST) usando titolo
+    esatto/alias, anno compatibile, identita' ARTIST dei file, numeri/titoli traccia e
+    marcatori soundtrack/compilation; evita sequel, edizioni e album omonimi di altri anni.
+  - Scrive ALBUMARTIST come elenco coerente di tutti i contributori e ALBUMARTISTS come
+    valori multipli, cosi' Navidrome riunisce i brani in un solo album invece di creare
+    un album per ogni cartella artista o mostrare soltanto Various Artists.
+  - Preserva ARTIST/ARTISTS di ogni traccia; riempie solo crediti vuoti/generici quando
+    la cartella artista e' confermata dai tag o dal suffisso esplicito del filename.
+  - Supporta scrittura multi-valore albumartist/albumartists per FLAC, MP3, M4A/MP4,
+    OGG e OPUS; la fase e' inclusa in --all e --unify-only. In --all viene eseguita
+    DOPO la riparazione tag Lidarr, che altrimenti potrebbe riscrivere il credito album
+    a 'Various Artists' e annullare la ricomposizione.
+  - La riparazione Lidarr lascia intatti gli album con credito generico/multi-artista;
+    non converte i crediti ARTIST delle singole tracce nel nome album-level.
+
+Novita' 0.162 (identita' artista dalla libreria e protezione dai match Lidarr per solo titolo):
+  - L'indice artista ora incorpora le grafie bilingui gia' presenti nel catalogo artisti Navidrome.
+    Questo fornisce un ponte stabile fra artista nativo e gloss ufficiale anche quando il provider
+    automatico traduce male un cognome giapponese o la romanizzazione offline non e' disponibile.
+    La stessa mappa alimenta query, cartelle e tag incorporati; la firma/cache viene invalidata se
+    cambia il catalogo artista Navidrome.
+  - Quando ARTIST contiene gia' il nome nativo della cartella ma un gloss errato (es. 福居良 (Fu Juliang)),
+    il matcher conserva l'identita' CJK condivisa e applica gli alias del nome bilingue canonico.
+    La guardia sui crediti continua a respingere file di artisti realmente diversi.
+  - La riparazione tag Lidarr non puo' piu' cambiare un album solo perche' il titolo e' unico nel
+    catalogo: se l'artista dell'unica voce Lidarr contraddice la cartella artista, la correzione viene
+    rifiutata salvo una corrispondenza Release Group MBID maggioritaria. Evita che nightlife di Yuragi
+    venga riscritto come Vantage solo perche' Lidarr ha un album omonimo.
+  - Album comparison usa le stesse chiavi bilingui/fonetiche del matching; aggiunta romanizzazione
+    locale per titoli puramente in kana (es. シーナリィ -> shiinarii), anche senza pykakasi o rete.
+  - Il passaggio di conferma artista usa la mappa Navidrome corretta (non l'indice titoli per artista).
+  - Cache indice incrementata a v15; nessuna cancellazione manuale richiesta.
+
+Novita' 0.161 (matching bilingue artista/album e riparazione crediti discordanti):
+  - Artista query e indice locale usano la stessa espansione completa: scrittura originale,
+    NAME_TRANSLATIONS/NAME_FIXES, traduzione automatica, fonetica, ordine dei nomi giapponese/
+    occidentale e varianti Ryou/Ryo. Evita che 'Ryo Fukui' venga respinto da un tag 'Fukui Ryou'.
+  - Album query e cartelle vengono confrontati tramite tutte le varianti bilingui. I titoli
+    katakana che traslitterano parole inglesi hanno anche un debole punteggio fonetico secondario
+    quando il traduttore semantico non e' disponibile (es. シーナリィ / SCENERY); il match resta
+    subordinato a identita' compatibili di artista e titolo traccia.
+  - Corretto il passaggio differito di arricchimento indice: ogni file conserva il proprio artista
+    root. Prima veniva riutilizzato per errore rel[0] dell'ultimo file visitato, rendendo inaffidabili
+    i suffissi filename e respingendo album come yuragi / nightlife con tag ARTIST='Vantage'.
+  - La conferma filename viene valutata a livello album: almeno due file e tutti terminanti con
+    ' - <artista-cartella>'. Se tutti i brani hanno inoltre lo stesso credito singolo discordante,
+    l'indice usa la cartella come artista reale e non re-indicizza quei brani sotto il tag errato.
+    Crediti variabili, ospiti e compilation restano conservati.
+  - artist_names usa la stessa prova album per riparare ALBUMARTIST e, solo per un credito ARTIST
+    uniforme e univoco, anche ARTIST. Correzione disponibile in --dry-run.
+  - Cache indice incrementata a v13 per ricostruire varianti artista/album e il filtro per file.
+Novita' 0.160 (matching titoli bilingui e multialfabeto):
+  - L'indice titoli ora conserva contemporaneamente titolo originale, gloss/translation configurata,
+    traduzione automatica, traslitterazione fonetica e alias inversi NAME_TRANSLATIONS/NAME_FIXES.
+    Una traduzione semantica non sostituisce piu' la romanizzazione: entrambe restano ricercabili.
+  - Estratti come '日本語 (English gloss)' vengono indicizzati anche come titolo nativo e gloss separati;
+    gestiti anche i formati [gloss], {gloss} e le coppie CJK/latino separate da slash o dash.
+  - La ricerca Spotify usa lo stesso insieme di varianti dell'indice, incluso il confronto fuzzy sulla
+    lettura fonetica quando la romanizzazione ufficiale usa parole inglesi (es. 'Speed' vs 'supiido').
+  - Cache indice incrementata a v12 per ricostruire tutte le chiavi titolo bilingui.
+
+Novita' 0.158 (metadata esaustivi integrati in --all e fallback MusicBrainz):
+  - --all esegue date_heal e album_type_sync senza i budget offline di 100/200 album,
+    con backoff, checkpoint e pausa ripristinabile. Non duplica le fasi e conserva la
+    manutenzione MBID completa; se un outage supera il limite, salta soltanto la fase
+    metadata rimanente e continua tutte le altre fasi --all. Rilanciando --all riprende i cursori.
+  - Se date_heal va in pausa, album_type_sync viene rinviata alla run successiva; se si
+    interrompe album_type_sync, il relativo cursore viene salvato. La scan Navidrome resta
+    quella finale della pipeline completa.
+  - Aggiunto failover trasparente da musicbrainz.org a beta.musicbrainz.org (database live)
+    e a endpoint configurabili con MB_FALLBACK_BASES. Il failover si attiva solo su rete/5xx,
+    non aggira HTTP 429 o altri 4xx validi, con rate limiter e backoff condivisi tra host.
+    Dopo 10 minuti viene ritestato l'endpoint principale. MB_FALLBACK_BASES=none disattiva
+    il fallback automatico; gli endpoint personalizzati possono definire i propri fallback.
+  - Il dry-run non dichiara un checkpoint se non può salvare il cursore; l'album in corso
+    può quindi essere ripetuto al prossimo avvio.
+
+Novita' 0.157 (retry MusicBrainz esaustivi con pausa ripristinabile):
+  - La modalita' --metadata-exhaustive usa backoff progressivo anche per errori TCP/DNS:
+    15, 30, 60, 120, 240 e poi 300 secondi, rispettando sempre Retry-After e il limiter globale.
+  - L'attesa mostra l'album in corso e un heartbeat ogni 60 secondi; dopo 15 minuti continuativi
+    senza una risposta valida, salva cache/cursori e mette in pausa in modo ripristinabile: il
+    comando standalone termina con codice 75; --all continua le altre fasi della pipeline.
+    Il limite si configura con --metadata-max-outage-minutes; 0 mantiene i retry indefiniti.
+  - Checkpoint immediato anche su Ctrl-C e pausa automatica: al riavvio il cursore riprende
+    dall'ultimo album completato, ripetendo al massimo l'album che era in corso.
+
+Novita' 0.156 (matching MusicBrainz piu' conservativo per titoli con numeri):
+  - La verifica dei titoli MusicBrainz non elimina piu' numeri che fanno parte del titolo:
+    `Alive 2007` non puo' essere considerato equivalente a `Alive`. Si rimuove soltanto
+    un anno esplicitamente tra parentesi/quadre alla fine del nome cartella o titolo, oltre
+    alle annotazioni di edizione gia' racchiuse tra parentesi.
+  - Per album multi-disco e album con tag ALBUM discordante, il titolo della cartella album
+    logica prevale sul tag traccia quando i due nomi non sono equivalenti. Questo evita che
+    un tag generico/errato come `Alive` faccia risolvere il gruppo di un altro album.
+  - La modalita' --metadata-exhaustive non esegue la manutenzione separata degli MBID:
+    resta limitata a date originali, MUSICBRAINZ_ALBUMTYPE e scan Navidrome incrementale.
+  - Aggiunto il fallback curato Daft Punk / Alive 2007 = 2007: il log v0.154 aveva mostrato
+    un falso anno 2001, causato dal confronto che eliminava i numeri significativi dai titoli.
+    Cache MusicBrainz e heal cache sono versionate per non riutilizzare quel risultato errato.
+
 """
 
 import argparse
@@ -1923,6 +2341,7 @@ import hashlib
 import io
 import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -2952,7 +3371,9 @@ def _cleanup_active_progress_bars():
 
 
 def _progress_signal_handler(signum, frame):
-    """Unpin the terminal immediately on Ctrl+C/SIGTERM/SIGHUP, then exit normally."""
+    """Checkpoint exhaustive metadata before unpinning on Ctrl+C/SIGTERM/SIGHUP."""
+    if _MB_EXHAUSTIVE_MODE:
+        _mb_exhaustive_checkpoint_now('segnale di arresto')
     _cleanup_active_progress_bars()
     if signum == getattr(signal, 'SIGINT', None):
         raise KeyboardInterrupt
@@ -3110,7 +3531,7 @@ def _configure_storage_paths():
     ARTWORK_CACHE = _configured_path('E2M_ARTWORK_CACHE', script_dir / '.missing_artwork_cache.json')
     _NAVIDROME_DUPLICATE_REPAIR_CACHE = _configured_path(
         'E2M_NAVIDROME_DUPLICATE_CACHE', script_dir / '.navidrome_duplicate_album_repair_cache.json')
-    PROBE_CACHE = CACHE_DIR / 'probe_cache_v5.json'
+    PROBE_CACHE = CACHE_DIR / 'probe_cache_v7.json'
 
 
 def _cache_dir():
@@ -3173,7 +3594,7 @@ PLAYLIST_ARTWORK_PENDING_FILE = PLAYLIST_DIR / '.playlist_artwork_pending.json'
 PLAYLIST_ARTWORK_REFRESH_MARKER = PLAYLIST_DIR / '.playlist_artwork_refresh_v139'
 PLAYLIST_DESCRIPTION_PENDING_FILE = PLAYLIST_DIR / '.playlist_description_pending.json'
 
-VERSION = "0.153"  # bump a ogni modifica: loggata all'avvio e via --version
+VERSION = "0.181"  # bump a ogni modifica: loggata all'avvio e via --version
 
 # intestazioni Exportify: italiano (prima) e inglese
 COLS = {
@@ -4955,7 +5376,8 @@ MISSING_ARTWORK_CONFIG = {
     'enabled': True,
     'max_per_run': 250,           # 0 = senza limite; piu' copertine recuperate per run
     'request_timeout': 15,
-    'retry_days': 14,             # cache negativa: riprova piu' spesso i cataloghi incompleti
+    'musicbrainz_timeout': 60,  # MusicBrainz + Cover Art Archive; altri cataloghi restano a 15s
+    'retry_days': 7,              # cache negativa breve: riprova i cataloghi incompleti ogni settimana
     'min_image_bytes': 2048,
     'min_existing_cover_bytes': 32768,  # sotto 32 KiB: cover considerata troppo piccola da aggiornare
     'max_image_bytes': 12582912,  # 12 MiB per immagine
@@ -4973,19 +5395,23 @@ MISSING_ARTWORK_CONFIG = {
     'min_google_artist_dimension': 300,
 }
 
-# Proxy MP3 per Spotify Local Files: converte SOLO gli album esplicitamente configurati.
-# Output fuori da MUSIC_ROOT: Spotify li legge, ma Navidrome continua a usare i FLAC originali.
+# Proxy MP3 per Spotify Local Files: crea copie leggere solo per file non supportati
+# dagli export Exportify; il manifest rimappa poi il proxy al file originale.
+SPOTIFY_PROXY_AUTOTRACKS_AUTHORITATIVE = False  # True solo se auto_tracks e' stato salvato come registro completo
 SPOTIFY_LOCAL_PROXY_CONFIG = {
     'enabled': True,
-    'auto_sync': True,  # aggiorna auto_albums in automatico durante --all --apply
+    'auto_sync': True,  # confronta i file non supportati con gli export Exportify durante --all
     'output_dir': '~/Music/Spotify Local Files',
     'bitrate': '32k',
     'channels': 1,
     'market': 'IT',
     'catalog_cache_days': 90,
     'favorites_user': '',  # vuoto = ND_USER/SUBSONIC_USER; puo' essere sovrascritto nel JSON
-    'albums': [],  # [{"artist": "Nome artista", "album": "Nome album"}]
-    'auto_albums': [],  # riempito da --sync-spotify-proxy-config; non sovrascrive albums manuale
+    'albums': [],  # criteri album manuali legacy; restano supportati per compatibilita'
+    'auto_albums': [],  # compatibilita' con vecchi proxy manuali/album
+    'auto_tracks': [],  # tracce Navidrome non rappresentate nei CSV playlist Exportify, con sorgente host
+    'auto_tracks_complete': False,  # True solo dopo una scansione completa/verificata
+    'auto_tracks_catalog_version': 0,  # 2 = differenza rispetto alle URI spotify:track negli export Exportify
 }
 
 AUTO_NAME_TRANSLATION_CONFIG = {
@@ -5157,18 +5583,23 @@ def _config_entry_comment(path, key, value):
         if len(path) == 1:
             return {
                 'enabled': 'Abilita/disabilita la generazione e la scansione dei proxy.',
-                'auto_sync': 'Aggiorna automaticamente auto_albums durante --all; richiede credenziali Spotify se la cache non basta.',
+                'auto_sync': 'Confronta i file audio Navidrome non supportati con le tracce spotify:track presenti negli export Exportify; non richiede credenziali Developer.',
                 'output_dir': 'Directory di output MP3; deve restare fuori dalla libreria Navidrome.',
                 'bitrate': 'Bitrate MP3 dei proxy, da 32k a 320k.',
                 'channels': 'Canali MP3 dei proxy: 1=mono (più compatto), 2=stereo.',
-                'market': 'Mercato Spotify ISO a due lettere usato per le ricerche.',
-                'catalog_cache_days': 'Giorni di validità della cache di ricerca del catalogo Spotify; 0 forza nuove query.',
+                'market': 'Legacy: il confronto Exportify usa i CSV esportati e non interroga il catalogo per mercato.',
+                'catalog_cache_days': 'Legacy: non usato dal confronto proxy basato sui CSV Exportify.',
                 'favorites_user': 'Utente Navidrome da cui leggere i preferiti; vuoto = utente predefinito.',
-                'albums': 'Album proxy inseriti manualmente; non vengono rimossi dalla scansione automatica.',
-                'auto_albums': 'Album non trovati su Spotify, gestiti da --sync-spotify-proxy-config.',
+                'albums': 'Album proxy configurati manualmente; supportati per compatibilità con le configurazioni precedenti.',
+                'auto_albums': 'Lista legacy di album proxy automatici; mantenuta per compatibilità con le versioni precedenti.',
+                'auto_tracks': 'File Navidrome non supportati e non rappresentati nei CSV Exportify correnti; vengono convertiti in proxy MP3.',
+                'auto_tracks_complete': 'Gestito dallo script: true solo dopo un confronto Exportify completo e verificabile.',
+                'auto_tracks_catalog_version': 'Gestito dallo script: 2 indica il confronto con le URI spotify:track degli export Exportify.',
             }.get(str(key), 'Impostazione della generazione dei proxy Spotify.')
         if path[-1] in {'albums', 'auto_albums'}:
-            return 'Album proxy: specificare sia artista sia titolo album.'
+            return 'Album proxy legacy: specificare sia artista sia titolo album.'
+        if path[-1] == 'auto_tracks':
+            return 'Traccia proxy: artista, album, titolo e source_path assoluto del file Navidrome non rappresentato negli export Exportify.'
         if key == 'artist':
             return 'Nome dell’artista dell’album proxy.'
         if key == 'album':
@@ -5243,6 +5674,7 @@ def _preload_terminal_colors():
 
 
 def load_user_config():
+    global SPOTIFY_PROXY_AUTOTRACKS_AUTHORITATIVE
     if not _USER_CFG.exists():
         return
     try:
@@ -5284,6 +5716,7 @@ def load_user_config():
             if _artist_config_key(k) and isinstance(v, str) and v.strip()
         })
         _preferred_name_for_key.cache_clear()
+        _name_identity_keys_cached.cache_clear()
         FORCE_ARTIST.update({norm(k): norm(v) for k, v in _cfg.get('FORCE_ARTIST', {}).items()})
         for pl, rows in _cfg.get('CSV_FIX', {}).items():
             CSV_FIX[norm(pl)] = {norm(k): v for k, v in rows.items()}
@@ -5294,6 +5727,21 @@ def load_user_config():
             if str(u).strip()
         )
         proxy_cfg = _cfg.get('SPOTIFY_LOCAL_PROXY', {})
+        if isinstance(proxy_cfg, dict):
+            # Legacy auto_tracks registries (v0.171/0.172) did not record scan completeness.
+            # Treat them conservatively as incomplete: this may retain stale proxies for one
+            # extra scan, but cannot delete verified proxies based on an unknown old batch.
+            complete_value = proxy_cfg.get('auto_tracks_complete', False)
+            if not isinstance(complete_value, bool):
+                raise ValueError('SPOTIFY_LOCAL_PROXY.auto_tracks_complete deve essere booleano')
+            try:
+                catalog_version = int(proxy_cfg.get('auto_tracks_catalog_version', 0) or 0)
+            except (TypeError, ValueError):
+                raise ValueError('SPOTIFY_LOCAL_PROXY.auto_tracks_catalog_version deve essere intero')
+            if catalog_version not in {0, 1, 2}:
+                raise ValueError('SPOTIFY_LOCAL_PROXY.auto_tracks_catalog_version non supportata')
+            SPOTIFY_LOCAL_PROXY_CONFIG['auto_tracks_catalog_version'] = catalog_version
+            SPOTIFY_PROXY_AUTOTRACKS_AUTHORITATIVE = bool(complete_value and catalog_version == 2)
         if proxy_cfg is not None:
             if not isinstance(proxy_cfg, dict):
                 raise ValueError('SPOTIFY_LOCAL_PROXY deve essere un oggetto JSON')
@@ -5338,6 +5786,20 @@ def load_user_config():
                             raise ValueError(f'SPOTIFY_LOCAL_PROXY.{field}[{i}] richiede artist e album non vuoti')
                         checked.append({'artist': artist, 'album': album})
                     SPOTIFY_LOCAL_PROXY_CONFIG[field] = checked
+            if 'auto_tracks' in proxy_cfg:
+                tracks = proxy_cfg['auto_tracks']
+                if not isinstance(tracks, list):
+                    raise ValueError('SPOTIFY_LOCAL_PROXY.auto_tracks deve essere una lista')
+                checked_tracks = []
+                for i, item in enumerate(tracks, 1):
+                    if not isinstance(item, dict):
+                        raise ValueError(f'SPOTIFY_LOCAL_PROXY.auto_tracks[{i}] deve essere un oggetto')
+                    required = ('artist', 'album', 'title', 'source_path')
+                    values = {name: str(item.get(name) or '').strip() for name in required}
+                    if any(not values[name] for name in required):
+                        raise ValueError(f'SPOTIFY_LOCAL_PROXY.auto_tracks[{i}] richiede artist, album, title e source_path')
+                    checked_tracks.append({**item, **values})
+                SPOTIFY_LOCAL_PROXY_CONFIG['auto_tracks'] = checked_tracks
             if 'market' in proxy_cfg:
                 market = str(proxy_cfg['market']).strip().upper()
                 if not re.fullmatch(r'[A-Z]{2}', market):
@@ -5394,6 +5856,7 @@ def load_user_config():
                     ARTIST_GROUPS.append(group)
         to_romaji.cache_clear()
         _preferred_name_for_key.cache_clear()
+        _name_identity_keys_cached.cache_clear()
         if '_NF_REV' in globals():
             globals()['_NF_REV'] = None
         _title_qualifier_phrases.cache_clear()
@@ -5460,7 +5923,7 @@ def _apply_environment_runtime_settings():
     # Artwork scan/download configuration.
     artwork_bool = {'enabled', 'check_embedded_art', 'embed_audio', 'scan_after_download',
                     'verify_existing', 'google_images', 'artist_art_enabled'}
-    artwork_int = {'max_per_run', 'request_timeout', 'retry_days', 'min_image_bytes',
+    artwork_int = {'max_per_run', 'request_timeout', 'musicbrainz_timeout', 'retry_days', 'min_image_bytes',
                    'min_existing_cover_bytes', 'max_image_bytes', 'max_verifications_per_run',
                    'verification_similarity_bits', 'max_artist_per_run',
                    'min_google_album_dimension', 'min_google_artist_dimension'}
@@ -5484,8 +5947,10 @@ def _apply_environment_runtime_settings():
                 value = int(os.environ[key])
             except (TypeError, ValueError):
                 raise ValueError(f'{key} deve essere intero')
-            if value < 0 or (field == 'request_timeout' and value == 0):
+            if value < 0 or (field in {'request_timeout', 'musicbrainz_timeout'} and value == 0):
                 raise ValueError(f'{key} fuori intervallo')
+            if field == 'musicbrainz_timeout' and value > 300:
+                raise ValueError(f'{key} non puo\' superare 300 secondi')
             MISSING_ARTWORK_CONFIG[field] = value
     if 'MISSING_ARTWORK_COVER_BASENAME' in os.environ:
         base = os.environ['MISSING_ARTWORK_COVER_BASENAME'].strip()
@@ -5556,12 +6021,104 @@ def _compact_asian_name_key(value):
     return norm(compact) if compact else ''
 
 
+def _kana_to_romaji(value):
+    """Romanize pure Hiragana/Katakana without external services or dependencies.
+
+    This is intentionally limited to kana. Kanji readings are ambiguous and remain the
+    responsibility of pykakasi or a curated/translated alias; silently guessing those would
+    create false artist/title identities.
+    """
+    raw = unicodedata.normalize('NFKC', str(value or ''))
+    if not raw or any('一' <= ch <= '鿿' for ch in raw):
+        return ''
+    # Katakana to hiragana. U+30A1..30F6 has a fixed offset from hiragana.
+    hira = ''.join(chr(ord(ch) - 0x60) if '\u30a1' <= ch <= '\u30f6' else ch
+                   for ch in raw)
+    base = {
+        'あ':'a','い':'i','う':'u','え':'e','お':'o',
+        'か':'ka','き':'ki','く':'ku','け':'ke','こ':'ko',
+        'さ':'sa','し':'shi','す':'su','せ':'se','そ':'so',
+        'た':'ta','ち':'chi','つ':'tsu','て':'te','と':'to',
+        'な':'na','に':'ni','ぬ':'nu','ね':'ne','の':'no',
+        'は':'ha','ひ':'hi','ふ':'fu','へ':'he','ほ':'ho',
+        'ま':'ma','み':'mi','む':'mu','め':'me','も':'mo',
+        'や':'ya','ゆ':'yu','よ':'yo',
+        'ら':'ra','り':'ri','る':'ru','れ':'re','ろ':'ro',
+        'わ':'wa','ゐ':'wi','ゑ':'we','を':'o','ん':'n',
+        'が':'ga','ぎ':'gi','ぐ':'gu','げ':'ge','ご':'go',
+        'ざ':'za','じ':'ji','ず':'zu','ぜ':'ze','ぞ':'zo',
+        'だ':'da','ぢ':'ji','づ':'zu','で':'de','ど':'do',
+        'ば':'ba','び':'bi','ぶ':'bu','べ':'be','ぼ':'bo',
+        'ぱ':'pa','ぴ':'pi','ぷ':'pu','ぺ':'pe','ぽ':'po',
+        'ゔ':'vu',
+        # Small vowels occur in katakana loanwords such as リィ (rii).
+        'ぁ':'a','ぃ':'i','ぅ':'u','ぇ':'e','ぉ':'o',
+    }
+    digraph = {
+        'きゃ':'kya','きゅ':'kyu','きょ':'kyo','ぎゃ':'gya','ぎゅ':'gyu','ぎょ':'gyo',
+        'しゃ':'sha','しゅ':'shu','しょ':'sho','じゃ':'ja','じゅ':'ju','じょ':'jo',
+        'ちゃ':'cha','ちゅ':'chu','ちょ':'cho','ぢゃ':'ja','ぢゅ':'ju','ぢょ':'jo',
+        'にゃ':'nya','にゅ':'nyu','にょ':'nyo','ひゃ':'hya','ひゅ':'hyu','ひょ':'hyo',
+        'びゃ':'bya','びゅ':'byu','びょ':'byo','ぴゃ':'pya','ぴゅ':'pyu','ぴょ':'pyo',
+        'みゃ':'mya','みゅ':'myu','みょ':'myo','りゃ':'rya','りゅ':'ryu','りょ':'ryo',
+        'てぃ':'ti','でぃ':'di','とぅ':'tu','どぅ':'du','てゅ':'tyu','でゅ':'dyu',
+        'しぇ':'she','じぇ':'je','ちぇ':'che','ふぁ':'fa','ふぃ':'fi','ふぇ':'fe','ふぉ':'fo',
+        'ふゅ':'fyu','うぃ':'wi','うぇ':'we','うぉ':'wo',
+        'つぁ':'tsa','つぃ':'tsi','つぇ':'tse','つぉ':'tso',
+    }
+    out = []
+    i = 0
+    geminate = False
+    last_vowel = ''
+    while i < len(hira):
+        ch = hira[i]
+        if ch in {'っ', 'ｯ'}:
+            geminate = True
+            i += 1
+            continue
+        if ch == 'ー':
+            if last_vowel:
+                out.append(last_vowel)
+            i += 1
+            continue
+        pair = hira[i:i+2]
+        if pair in digraph:
+            syllable = digraph[pair]
+            i += 2
+        elif ch in base:
+            syllable = base[ch]
+            i += 1
+        elif ch.isspace() or ch in '-‐‑–—_・･/.,;:()[]{}0123456789':
+            syllable = ch
+            i += 1
+        else:
+            # Not kana (e.g. kanji): no partial/ambiguous romanization.
+            return ''
+        if geminate:
+            if syllable and syllable[0].isalpha():
+                out.append('t' if syllable.startswith('ch') else syllable[0])
+            geminate = False
+        out.append(syllable)
+        vowel = next((c for c in reversed(syllable) if c in 'aeiou'), '')
+        if vowel:
+            last_vowel = vowel
+    result = ''.join(out).strip()
+    return norm(result) if result and any(ch in base or ch in 'っー' for ch in hira) else ''
+
+
 @lru_cache(maxsize=65536)
 def _phonetic_kakasi(s):
     """Lettura fonetica Hepburn pura, senza traduzioni o alias; ripara vecchi gloss."""
-    if not s or not _HAS_KAKASI or not _CJK.search(s):
+    if not s or not _CJK.search(s):
         return ''
-    return norm(' '.join(w['hepburn'] for w in _kks.convert(s)))
+    if _HAS_KAKASI:
+        try:
+            converted = norm(' '.join(w['hepburn'] for w in _kks.convert(s)))
+            if converted:
+                return converted
+        except Exception:
+            pass
+    return _kana_to_romaji(s)
 
 
 @lru_cache(maxsize=None)
@@ -6263,9 +6820,12 @@ _SKIP_DIRS = {'playlists', '@eadir', '.git', _META_BACKUP_DIR}
 INDEX_EXT = AUDIO_EXT | {'.aif', '.aiff', '.ape', '.wv', '.dsf', '.dff', '.mpc',
                          '.mka', '.oga', '.mp2', '.tta', '.m4b'}
 
-# sottocartelle "disco" dentro un album: CD1, Disc 2, Disk 01, Vinyl 01, Side A...
-_DISC_DIR = re.compile(r'^(?:cd|dis[ck]|vinyl|lp|side)[\s._-]*(?:\d{1,2}|[a-d])'
-                       r'(?:[\s:(\-].*)?$', re.I)
+# Sottocartelle disco dentro un album: CD1, Disc 2, Digital Media 01,
+# Cassette 01, 12 Vinyl 02, LP1, Side A... Non devono diventare album autonomi.
+_DISC_DIR = re.compile(
+    r'^(?:\d{1,2}[\s._-]+)?'
+    r'(?:digital[\s._-]*media|cassette|cd|dis[ck]|vinyl|lp|side)'
+    r'[\s._-]*(?:\d{1,2}|[a-d])(?:[\s:(\-].*)?$', re.I)
 
 
 def _walk_audio(root, exts=None):
@@ -6300,53 +6860,312 @@ def _walk_audio(root, exts=None):
 
 
 def _library_signature(rels):
-    """[n_file, somma crc32 dei path relativi]. A differenza della vecchia firma
-    (n_file, byte_totali) cambia anche per RINOMINE e SPOSTAMENTI (stessi file,
-    stessi byte): dopo un dedupe 'bonus' o un rename di Lidarr la cache restava
-    stale e le m3u puntavano a path morti."""
+    """[n_file, CRC32 di path + stat]. Rileva rename e modifiche tag/audio su file esistenti.
+
+    L'indice include TITLE/ARTIST/ALBUM letti dai tag: una firma basata solo sui path
+    lascerebbe stale i match dopo una correzione dei tag senza rinominare il file. Size,
+    mtime_ns e ctime_ns fanno invalidare automaticamente la cache al successivo avvio.
+    """
     s = 0
+    root = Path(LIBRARY_ROOT)
     for r in rels:
-        s += zlib.crc32('/'.join(r).encode('utf-8', 'surrogateescape'))
+        rel = '/'.join(r).encode('utf-8', 'surrogateescape')
+        path = root.joinpath(*r)
+        try:
+            st = path.stat()
+            stat_sig = f'\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ctime_ns}'.encode('ascii')
+        except OSError:
+            stat_sig = b'\0unstatable'
+        s = zlib.crc32(rel, s)
+        s = zlib.crc32(stat_sig, s)
     return [len(rels), s & 0xFFFFFFFF]
 
 
-def scan_library(root, rels=None):
-    """Indicizza Artist/Album/Track.ext direttamente dal filesystem."""
+def _artist_index_keys(value, known_names=None):
+    """All searchable forms of an artist credit, not a single preferred spelling.
+
+    Besides script/phonetic aliases, expand through the bilingual spelling already known to
+    Navidrome. This is important when an automatic translator mistakes Japanese kanji for
+    Chinese (e.g. 福居良 -> Fu Juliang): the existing catalog label 福居良 (Fukui Ryou) is a
+    better identity bridge than the unreliable automatic gloss. The helper is shared by the
+    filesystem index and the embedded-ARTIST guard.
+    """
+    raw = str(value or '').strip()
+    if not raw:
+        return set()
+    known_names = known_names or {}
+    sources = {raw}
+    # norm() removes a parenthetical gloss, so a raw tag such as
+    # "福居良 (Fu Juliang)" can still find the preferred Navidrome label for 福居良.
+    lookup_keys = {norm(raw), norm_bare(raw)} - {''}
+    for component in _bilingual_title_components(raw):
+        lookup_keys.update({norm(component), norm_bare(component)} - {''})
+    for lookup in lookup_keys:
+        display = known_names.get(lookup)
+        if isinstance(display, str) and display.strip():
+            sources.add(display.strip())
+    keys = set()
+    for source in sources:
+        keys.update(_name_identity_keys(source, include_reverse=True))
+        whole = norm(source)
+        if whole:
+            keys.add(whole)
+            keys.add(''.join(whole.split()))
+        components = split_artists(source, known_names)
+        if not components and whole:
+            components = [whole]
+        for component in components:
+            for base in {component, ALIASES.get(component, component), _canon(component)} - {''}:
+                keys.update(_name_identity_keys(base, include_reverse=True))
+    return {key for key in keys if key}
+
+
+def _bilingual_title_components(value):
+    """Return a title and its separate bilingual gloss components when explicit.
+
+    Recognizes CJK/Hangul/Cyrillic paired with a Latin gloss in parentheses, square
+    brackets, braces, or separated by slash/dash. It deliberately does not split
+    ordinary Latin titles or strip version qualifiers such as '(Live)'.
+    """
+    raw = unicodedata.normalize('NFKC', str(value or '')).strip()
+    if not raw:
+        return set()
+    components = {raw}
+
+    bracket_re = re.compile(r'\(([^()]*)\)|\[([^\[\]]*)\]|\{([^{}]*)\}')
+    for match in bracket_re.finditer(raw):
+        inside = next((g for g in match.groups() if g is not None), '').strip()
+        outside = (raw[:match.start()] + ' ' + raw[match.end():]).strip(' \t-–—:/|')
+        if not inside or not outside or _qualifier_only_component(inside):
+            continue
+        inside_nonlatin = _has_nonlatin_name(inside)
+        outside_nonlatin = _has_nonlatin_name(outside)
+        inside_latin = bool(re.search(r'[A-Za-z]', inside)) and not inside_nonlatin
+        outside_latin = bool(re.search(r'[A-Za-z]', outside)) and not outside_nonlatin
+        if (outside_nonlatin and inside_latin) or (inside_nonlatin and outside_latin):
+            components.add(outside)
+            components.add(inside)
+
+    # Some sources write '日本語 / English' or 'English — 日本語' without brackets.
+    # Split only when the two sides clearly use different scripts.
+    for separator in (r'\s*/\s*', r'\s+[—–]\s+', r'\s+-\s+'):
+        pieces = [part.strip() for part in re.split(separator, raw) if part.strip()]
+        if len(pieces) < 2:
+            continue
+        nonlatin_parts = [part for part in pieces if _has_nonlatin_name(part)]
+        latin_parts = [part for part in pieces
+                       if re.search(r'[A-Za-z]', part) and not _has_nonlatin_name(part)]
+        if nonlatin_parts and latin_parts:
+            components.update(pieces)
+    return components
+
+
+def _title_match_keys(value):
+    """All exact searchable forms of a title, without choosing one language.
+
+    ``to_romaji`` intentionally returns a preferred semantic translation before a
+    phonetic reading. That is appropriate for display/tag canonicalization, but not
+    for identity matching: Spotify may use the phonetic/official romanized title while
+    the local tag contains the native title plus an English translation. Keep both.
+    """
+    keys = set()
+    components = _bilingual_title_components(value)
+
+    def add_form(text):
+        text = str(text or '').strip()
+        if not text:
+            return
+        for candidate in (norm(text), norm_bare(text)):
+            if not candidate:
+                continue
+            keys.add(candidate)
+            compact = ''.join(candidate.split())
+            if compact:
+                keys.add(compact)
+
+    for component in sorted(components):
+        add_form(component)
+
+        # Preferred/automatic translation or established alias.
+        translated = to_romaji(component)
+        if translated:
+            add_form(translated)
+
+        # Always add a phonetic form independently, even if ``to_romaji`` returned a
+        # semantic translation. This is the critical CJK/Hangul bilingual-title fix.
+        phonetic = ''
+        if _CJK.search(component):
+            phonetic = _phonetic_kakasi(component)
+        elif _HANGUL.search(component):
+            phonetic = norm(_HANGUL_FN(component)) if callable(_HANGUL_FN) else ''
+        elif _CYRILLIC.search(component):
+            phonetic = norm(_romanize_cyrillic(component))
+        if phonetic:
+            add_form(phonetic)
+
+        # Curated aliases work in both directions: native->Latin and Latin->native.
+        component_keys = {norm(component), norm_bare(component)} - {''}
+        for component_key in list(component_keys):
+            preferred = _preferred_name_for_key(component_key)
+            if preferred:
+                add_form(preferred)
+            for reverse_alias in _name_fixes_rev().get(component_key, ()):
+                add_form(reverse_alias)
+
+    return {key for key in keys if key}
+
+
+@lru_cache(maxsize=131072)
+def _name_identity_keys_cached(raw, include_reverse=False):
+    """All exact aliases of a name in any supported script.
+
+    Unlike to_romaji() this never chooses between a semantic translation and a phonetic
+    reading. For CJK/Hangul/Cyrillic names both are identities. Artist matching may also
+    need Japanese surname/given-name order reversal and common long-vowel spellings.
+    """
+    raw = str(raw or '').strip()
+    if not raw:
+        return frozenset()
+    components = _bilingual_title_components(raw)
+    keys = set()
+
+    def add_form(value):
+        value = str(value or '').strip()
+        if not value:
+            return
+        for candidate in (norm(value), norm_bare(value)):
+            if candidate:
+                keys.add(candidate)
+                compact = ''.join(candidate.split())
+                if compact:
+                    keys.add(compact)
+
+    def script_phonetic(value):
+        if _CJK.search(value):
+            return _phonetic_kakasi(value)
+        if _HANGUL.search(value):
+            romanizer = globals().get('_HANGUL_FN')
+            try:
+                return norm(romanizer(value)) if callable(romanizer) else ''
+            except Exception:
+                return ''
+        if _CYRILLIC.search(value):
+            return norm(_romanize_cyrillic(value))
+        return ''
+
+    for component in sorted(components):
+        add_form(component)
+        preferred = _preferred_name(component)
+        if preferred:
+            add_form(preferred)
+        phonetic = script_phonetic(component)
+        if phonetic:
+            add_form(phonetic)
+
+        # Latin glosses and romanized values must be compared in both name orders. Japanese
+        # metadata can appear as 'Fukui Ryou' while Spotify uses 'Ryo Fukui'; the raw query
+        # may itself be Latin, so reverse two-word artist names on BOTH sides, not only when
+        # the source string visibly contains kanji. This is restricted to artist identity keys.
+        has_script_context = _has_nonlatin_name(raw) or _has_nonlatin_name(component)
+        if include_reverse:
+            latin_forms = {norm(x) for x in (component, preferred, phonetic)
+                           if x and not _has_nonlatin_name(x)}
+            for latin in list(latin_forms):
+                words = latin.split()
+                if len(words) == 2:
+                    add_form(' '.join(reversed(words)))
+                # Common alternate renderings of Japanese long vowels: Ryou/Ryo,
+                # Tou/To and similar Hepburn spellings. Apply to generated aliases or
+                # two-word transliterations, never to album/title matching.
+                if has_script_context or re.search(r'(?:ou|oo|uu)', latin):
+                    shortened = re.sub(r'ou', 'o', latin)
+                    shortened = re.sub(r'oo', 'o', shortened)
+                    shortened = re.sub(r'uu', 'u', shortened)
+                    if shortened != latin:
+                        add_form(shortened)
+                        short_words = shortened.split()
+                        if len(short_words) == 2:
+                            add_form(' '.join(reversed(short_words)))
+
+        # Explicit maps are bidirectional for discovery; canonical writing remains one-way.
+        for key in {norm(component), norm_bare(component)} - {''}:
+            preferred_alias = _preferred_name_for_key(key)
+            if preferred_alias:
+                add_form(preferred_alias)
+            for alias in _name_fixes_rev().get(key, ()):
+                add_form(alias)
+    return frozenset(key for key in keys if key)
+
+
+def _name_identity_keys(value, include_reverse=False):
+    """Mutable-set wrapper around the cached bilingual identity expansion."""
+    return set(_name_identity_keys_cached(str(value or '').strip(), bool(include_reverse)))
+
+
+def _filename_suffix_artist_matches(path, folder_artist):
+    """True only for a filename with an explicit trailing ' - <folder artist>' credit."""
+    stem = Path(path).stem
+    pieces = stem.rsplit(' - ', 1)
+    if len(pieces) != 2 or not pieces[0].strip() or not pieces[1].strip():
+        return False
+    suffix_keys = _name_identity_keys(pieces[1], include_reverse=True)
+    folder_keys = _name_identity_keys(folder_artist, include_reverse=True)
+    return bool(suffix_keys and folder_keys and suffix_keys.intersection(folder_keys))
+
+
+def scan_library(root, rels=None, known_names=None):
+    """Index filesystem names plus embedded TITLE/ARTIST/ALBUM metadata.
+
+    Filenames remain the first source, but audio tags fill in non-standard filenames and
+    provide an independent artist identity check to prevent cross-artist substring matches.
+    Navidrome's already-known bilingual artist labels are added as stable identity aliases;
+    they are not written back as canonical tags by this function.
+    """
+    global _LIB_TRACK_ARTISTS, _LIB_ARTIST_NAME_MAP
+    if known_names is None:
+        try:
+            known_names = _navidrome_artist_name_map()
+        except Exception:
+            known_names = {}
+    known_names = known_names if isinstance(known_names, dict) else {}
+    _LIB_ARTIST_NAME_MAP = known_names
     by_full, by_artist, by_strict, path_qual = {}, {}, {}, {}
+    tag_records = []
+    track_artist_map = {}
     n = 0
     root_s = str(Path(root))
     if rels is None:
         rels = _walk_audio(root)
+    file_paths = [Path(os.path.join(root_s, *rel)) for rel in rels if len(rel) >= 2]
+    # Probe tags through the persistent cache; cold reads are parallel and later runs are cheap.
+    if file_paths:
+        try:
+            prefetch_probe(file_paths, 'indice/tag audio')
+        except Exception as exc:
+            print(f'[warn] lettura tag audio durante indice non completata: {exc}', file=sys.stderr)
     progress = _ProgressBar('indicizzazione libreria', len(rels), 'brani')
     for checked, rel in enumerate(rels, 1):
         progress.update(checked)
         # struttura profonda: indicizza la radice (rel[0], il vero artista).
         # Album multi-disco (Artista/Album/CD1/Traccia): l'album e' la cartella
-        # SOPRA il disco (prima rel[-3] finiva indicizzato come "artista" e
-        # il nome cartella-disco 'CD1' come album: la preferenza d'album non
-        # funzionava e 'Album' e 'Album (Deluxe)' risultavano indistinguibili)
+        # SOPRA il disco.
         if len(rel) < 2:
             continue
         p = os.path.join(root_s, *rel)
         deep = len(rel) >= 4
         if deep and _DISC_DIR.match(rel[-2]):
             artists = [rel[0]]
-            albums = [rel[-3]] + ([rel[1]] if rel[1] != rel[-3] else [])
+            albums = [rel[-3]]
             full_alb = rel[-3]
         else:
-            artists = [rel[0]] + ([rel[-3]] if deep else [])
-            albums = [rel[-2]] + ([rel[1]] if deep else [])
-            full_alb = albums[0]
+            # Album is the first directory below the artist. A nested bonus/edition
+            # folder is not a new artist or album.
+            artists = [rel[0]]
+            albums = [rel[1]]
+            full_alb = rel[1]
         akeys = set()
         for a in artists:
-            na = norm(a)
-            if na:
-                akeys.add(na)
-                akeys.add(_canon(na))
-                # componenti dei nomi multi-artista ('JPEGMAFIA, Danny Brown'
-                # -> anche 'jpegmafia' e 'danny brown' sono chiavi valide)
-                akeys |= set(split_artists(a, {}))
-        akeys |= {to_romaji(a) for a in akeys}
+            akeys.update(_artist_index_keys(a, known_names))
         akeys.discard('')
         nals = {norm(a) for a in albums} - {''}
         name = rel[-1]
@@ -6354,18 +7173,12 @@ def scan_library(root, rels=None):
         sts = strict_titles(name)
         if any(t in _STRONG_QUALIFIERS for t in norm_bare(Path(name).stem).split()):
             path_qual[p] = True
-        # varianti del titolo calcolate UNA volta per brano (non per chiave artista)
-        vlist = []
-        seen_v = set()
-        for nt in cands:
-            rn = to_romaji(nt)
-            variants = {nt, ''.join(nt.split())}
-            if rn:
-                variants |= {rn, ''.join(rn.split())}
-            for vnt in sorted(variants):
-                if vnt not in seen_v:
-                    seen_v.add(vnt)
-                    vlist.append(vnt)
+        vlist = sorted({variant for candidate in cands
+                        for variant in _title_match_keys(candidate) if variant})
+        # strict index includes the same bilingual/phonetic aliases, but remains exact:
+        # it never introduces arbitrary substrings.
+        sts = {variant for candidate in sts
+               for variant in _title_match_keys(candidate) if variant}
         for k in sorted(akeys):
             for st in sts:
                 by_strict.setdefault((k, st), []).append(p)
@@ -6373,8 +7186,130 @@ def scan_library(root, rels=None):
             for vnt in vlist:
                 for nal in sorted(nals or {''}):
                     pool.append((vnt, nal, p))
-        by_full.setdefault((norm(artists[-1]), norm(full_alb), cands[-1]), []).append(p)
+        for full_title_key in _title_match_keys(cands[-1]):
+            by_full.setdefault((norm(artists[-1]), norm(full_alb), full_title_key), []).append(p)
+
+        # Capture raw tags now; expand their artist credits after all folder artists are indexed,
+        # so split_artists can recognize known spaced-comma credits such as "Tyler, The Creator".
+        try:
+            tags = probe(Path(p))
+        except Exception:
+            tags = {}
+        tag_title = str(tags.get('title') or '').strip()
+        tag_album = str(tags.get('album') or '').strip()
+        # ARTIST is the primary track credit; ARTISTS is only a fallback when ARTIST
+        # is blank/generic. Never union contradictory primary/secondary fields.
+        primary_track_artist = str(tags.get('artist') or '').strip()
+        secondary_track_artist = str(tags.get('artists') or '').strip()
+        generic_credits = {'various artists', 'unknown artist', 'unknown', 'n a', 'none'}
+        meaningful_track_artists = []
+        if primary_track_artist and norm(primary_track_artist) not in generic_credits:
+            meaningful_track_artists = [primary_track_artist]
+        elif secondary_track_artist and norm(secondary_track_artist) not in generic_credits:
+            meaningful_track_artists = [secondary_track_artist]
+        if not meaningful_track_artists:
+            fallback_credit = str(tags.get('albumartist') or tags.get('album_artist') or '').strip()
+            if fallback_credit and norm(fallback_credit) not in generic_credits:
+                meaningful_track_artists = [fallback_credit]
+        # Keep the actual top-level folder artist in each record. The tag-enrichment pass
+        # runs only after the filesystem walk; referring to rel[0] there would accidentally
+        # use the LAST folder visited for every file (the v0.161 regression).
+        tag_records.append((p, tag_title, tag_album, meaningful_track_artists,
+                            sorted(akeys), sorted(nals), rel[0]))
         n += 1
+
+    # Confirm root-folder identity at ALBUM level, not per isolated filename. If every track
+    # in an album ends in ' - <folder artist>' and every embedded ARTIST field contains the
+    # same single conflicting name, that repeated disagreement is a tag corruption pattern:
+    # index the whole album under its folder identity instead of also advertising it as the
+    # wrong embedded artist. If track credits vary (guests/compilation), preserve both.
+    by_root_artist_files = {}
+    for record in tag_records:
+        by_root_artist_files.setdefault(record[6], []).append(Path(record[0]))
+    confirmed_folder_file_info = {}
+    tag_record_by_path = {record[0]: record for record in tag_records}
+    for folder_artist_name, folder_files in by_root_artist_files.items():
+        album_groups = _confirmed_folder_artist_album_groups(
+            Path(root_s) / folder_artist_name, folder_files)
+        folder_keys = _artist_index_keys(folder_artist_name, known_names)
+        for _album_dir, group in album_groups.items():
+            group_credits = []
+            for file_path in group:
+                rec = tag_record_by_path.get(str(file_path))
+                raw_credits = rec[3] if rec else []
+                per_file = {_single_artist_credit_key(value) for value in raw_credits}
+                per_file.discard('')
+                group_credits.append(next(iter(per_file)) if len(per_file) == 1 else '')
+            uniform_credit = (group_credits[0] if group_credits and all(group_credits)
+                              and len(set(group_credits)) == 1 else '')
+            override_conflicting_credit = bool(
+                uniform_credit and uniform_credit not in folder_keys)
+            for file_path in group:
+                confirmed_folder_file_info[str(file_path)] = (
+                    set(folder_keys), override_conflicting_credit)
+
+    # Enrich the index with embedded tag values. This catches tracks with generic filenames
+    # while keeping the filename/folder entries for path variants and albums with incomplete tags.
+    for p, tag_title, tag_album, raw_artists, folder_artist_keys, folder_album_keys, folder_artist_name in tag_records:
+        group_info = confirmed_folder_file_info.get(p)
+        group_folder_keys, _replace_conflicting_credit = group_info or (set(), False)
+        # A filename/folder is never allowed to overwrite a meaningful embedded track credit.
+        # It is only an identity fallback when ARTIST/ARTISTS and ALBUMARTIST are all absent
+        # or generic. This prevents a misplaced Warface track from becoming a Joey Valence & Brae
+        # candidate merely because its parent directory has that artist name.
+        folder_suffix_confirmed = bool(group_info) or _filename_suffix_artist_matches(p, folder_artist_name)
+        artist_keys = set()
+        if raw_artists:
+            for raw_artist in raw_artists:
+                expanded = _artist_index_keys(raw_artist, known_names)
+                artist_keys.update(expanded)
+                # Never let a parser/canonicalizer failure turn an explicit track credit
+                # into permission to inherit the parent folder artist.
+                raw_key = norm(raw_artist) or norm_bare(raw_artist)
+                if raw_key:
+                    artist_keys.add(raw_key)
+            if artist_keys:
+                effective_artist_keys = set(artist_keys)
+                track_artist_map[p] = set(artist_keys)
+            else:
+                effective_artist_keys = set()
+                track_artist_map[p] = {'__explicit_artist_tag_unresolved__'}
+        elif folder_suffix_confirmed:
+            effective_artist_keys = set(group_folder_keys or folder_artist_keys)
+            if effective_artist_keys:
+                track_artist_map[p] = set(effective_artist_keys)
+        else:
+            effective_artist_keys = set()
+        if p in track_artist_map:
+            track_artist_map[p] = sorted(track_artist_map[p])
+        if not tag_title:
+            continue
+        title_keys = _title_match_keys(tag_title)
+        if not title_keys:
+            continue
+        # Add the tagged artist as an index alias for this file, but never use arbitrary title
+        # fragments: only normalized full TITLE values are indexed here. When an album-level
+        # folder identity has overruled one uniform bad artist credit, do not re-index that
+        # title under the bad artist either.
+        # If a meaningful ARTIST/ARTISTS tag exists, it is the sole identity source.
+        # An empty expansion is not permission to index the file under its folder.
+        index_artist_keys = (effective_artist_keys if raw_artists else set(folder_artist_keys))
+        album_keys = set(folder_album_keys)
+        if tag_album and norm(tag_album):
+            album_keys.add(norm(tag_album))
+        for artist_key in sorted(index_artist_keys):
+            pool = by_artist.setdefault(artist_key, [])
+            for title_key in sorted(title_keys):
+                for album_key in sorted(album_keys or {''}):
+                    pool.append((title_key, album_key, p))
+                for strict_key in sorted(title_keys):
+                    by_strict.setdefault((artist_key, strict_key), []).append(p)
+                # Include tag-backed full identities for process_csv's exact-first ordering.
+                for full_title in sorted(title_keys):
+                    for album_key in sorted(album_keys or {''}):
+                        by_full.setdefault((artist_key, album_key, full_title), []).append(p)
+
+    _LIB_TRACK_ARTISTS = track_artist_map
     progress.close(complete=True)
     cjk = sorted({k for k in by_artist if _CJK.search(k)})
     if cjk:
@@ -6382,10 +7317,11 @@ def scan_library(root, rels=None):
               file=sys.stderr)
         for k in cjk:
             print(f"      {k} -> {to_romaji(k) or '(nessuna conversione)'}", file=sys.stderr)
+    flush_probe_cache()
     return by_full, by_artist, by_strict, path_qual, n
 
 
-CACHE_VERSION = 9
+CACHE_VERSION = 18
 
 
 def _config_crc():
@@ -6430,6 +7366,9 @@ def _read_index_cache(sig):
         by_artist = {a: [(nt, nal, paths[i]) for nt, nal, i in lst]
                      for a, lst in d['by_artist'].items()}
         path_qual = {paths[i]: True for i in d['qual']}
+        globals()['_LIB_TRACK_ARTISTS'] = {paths[int(i)]: set(values)
+                                           for i, values in (d.get('track_artists') or {}).items()
+                                           if str(i).isdigit() and int(i) < len(paths)}
         return by_full, by_artist, by_strict, path_qual, d['n']
     except Exception as e:
         print(f"[i] cache illeggibile ({e}): riscansione", file=sys.stderr)
@@ -6456,6 +7395,7 @@ def _write_index_cache(sig, n, by_full, by_artist, by_strict, path_qual):
         'by_artist': {a: [[nt, nal, P(p)] for nt, nal, p in lst]
                       for a, lst in by_artist.items()},
         'qual': [P(p) for p in path_qual],
+        'track_artists': {str(P(path)): values for path, values in _LIB_TRACK_ARTISTS.items()},
     }
     payload['paths'] = paths
     try:
@@ -6465,15 +7405,25 @@ def _write_index_cache(sig, n, by_full, by_artist, by_strict, path_qual):
 
 
 def load_library(rebuild=False):
+    global _LIB_ARTIST_NAME_MAP
     if not _HAS_KAKASI:
         print("[!] pykakasi non installato: matching kanji<->romaji disattivato "
               "(nel venv dello script: .venv/bin/pip install pykakasi)", file=sys.stderr)
     rels = _walk_audio(LIBRARY_ROOT)
-    # la firma include la CONFIGURAZIONE: l'indice contiene chiavi calcolate con
-    # NAME_FIXES / ARTIST_GROUPS / ALIASES (norm, _canon, to_romaji). Prima, dopo aver
-    # modificato exportify_names.json la cache restava valida e le modifiche non
-    # avevano effetto fino a --rebuild-cache.
-    sig = _library_signature(rels) + [_config_crc()]
+    # The Navidrome display map is an additional stable bilingual identity source. Its
+    # digest belongs in the cache signature because an artist may gain a canonical gloss
+    # without any audio file or exportify_names.json changing.
+    try:
+        artist_name_map = _navidrome_artist_name_map()
+    except Exception:
+        artist_name_map = {}
+    _LIB_ARTIST_NAME_MAP = artist_name_map if isinstance(artist_name_map, dict) else {}
+    artist_map_blob = json.dumps(sorted(_LIB_ARTIST_NAME_MAP.items()), ensure_ascii=False,
+                                 separators=(',', ':')).encode('utf-8')
+    artist_map_crc = zlib.crc32(artist_map_blob) & 0xFFFFFFFF
+    # la firma include configurazione e nomi artista Navidrome: l'indice conserva
+    # NAME_FIXES / ARTIST_GROUPS / ALIASES e i gloss bilingui gia' presenti nel DB.
+    sig = _library_signature(rels) + [_config_crc(), artist_map_crc]
     if not rebuild:
         hit = _read_index_cache(sig)
         if hit:
@@ -6481,29 +7431,90 @@ def load_library(rebuild=False):
             print(f"[i] libreria caricata dalla cache: {n} brani", file=sys.stderr)
             globals()['_LIB_TRACK_COUNT'] = n
             return by_full, by_artist, by_strict, path_qual
-    by_full, by_artist, by_strict, path_qual, n = scan_library(LIBRARY_ROOT, rels)
+    by_full, by_artist, by_strict, path_qual, n = scan_library(
+        LIBRARY_ROOT, rels, known_names=_LIB_ARTIST_NAME_MAP)
     _write_index_cache(sig, n, by_full, by_artist, by_strict, path_qual)
     print(f"[i] indicizzati {n} brani da {LIBRARY_ROOT} (cache in {CACHE})", file=sys.stderr)
     globals()['_LIB_TRACK_COUNT'] = n
     return by_full, by_artist, by_strict, path_qual
 
 
+def _phonetic_title_skeleton(value):
+    """Coarse sound-oriented key for Japanese katakana loanwords vs Latin album titles.
+
+    This is only a secondary album score, never a track-title/artist identity. Japanese
+    katakana often writes foreign titles phonetically (e.g. シーナリィ for Scenery), so a
+    literal Hepburn-vs-English edit distance is misleading. Collapse long vowels and a few
+    common English spelling conventions, then compare consonant skeletons. The caller only
+    enables this when one original album name contains Japanese script.
+    """
+    raw = str(value or '')
+    text = album_base(norm_bare(raw)) or norm_bare(raw)
+    if not text:
+        return ''
+    text = re.sub(r'[^a-z0-9]', '', text)
+    text = text.replace('sh', 's')
+    text = re.sub(r'sc(?=[eiy])', 's', text)
+    text = text.replace('ph', 'f').replace('ck', 'k').replace('qu', 'k')
+    text = re.sub(r'([aeiou])\1+', r'\1', text)
+    return re.sub(r'[aeiouy]', '', text)
+
+
 @lru_cache(maxsize=200_000)
 def _album_match(nal, lal):
-    """Confronto album GRADUATO: 2 = esatto, 1 = base normalizzata
-    (album_base toglie anni/(Remaster)/(Deluxe): 'TAKANAKA (2018
-    Remaster)' conta come 'TAKANAKA') o contenimento, 0 = diverso.
-    Il punteggio alto vince: l'album esatto batte sempre il remaster."""
+    """Album identity comparison across original, translated and romanized forms.
+
+    The previous implementation passed a single _preferred_name() string; an English
+    album folder such as SCENERY could therefore not match a Japanese query シーナリィ
+    when the preferred translation differed from the phonetic form (or vice versa).
+    """
     if not nal or not lal:
         return 0
-    if nal == lal:
+    left_raw, right_raw = str(nal), str(lal)
+    left = _title_match_keys(left_raw)
+    right = _title_match_keys(right_raw)
+    if not left or not right:
+        return 0
+    shared = left.intersection(right)
+    if shared:
         return 2
+    # Keep historical edition/year normalization, but apply it to every language alias.
     try:
-        if album_base(nal) and album_base(nal) == album_base(lal):
+        left_base = {album_base(key) for key in left if album_base(key)}
+        right_base = {album_base(key) for key in right if album_base(key)}
+        if left_base.intersection(right_base):
             return 1
     except Exception:
         pass
-    if len(nal) >= 4 and len(lal) >= 4 and (nal in lal or lal in nal):
+    # A translation service can occasionally return a one-character spelling variant
+    # (e.g. 'Scenary' vs 'Scenery'). Permit only a very close Latin alias when the
+    # original album identity contains non-Latin text; never fuzzy-match two plain-Latin
+    # album titles, where similarly named volumes/editions are common.
+    if _has_nonlatin_name(left_raw) != _has_nonlatin_name(right_raw):
+        best = 0.0
+        for a in left:
+            if len(a) < 6 or _has_nonlatin_name(a):
+                continue
+            for b in right:
+                if len(b) < 6 or _has_nonlatin_name(b):
+                    continue
+                best = max(best, difflib.SequenceMatcher(None, a, b).ratio())
+        if best >= 0.85:
+            return 1
+        # When automatic/curated semantic translation is unavailable, katakana loanwords
+        # can still be paired with the English spelling by pronunciation. This is a weak
+        # album preference only; exact artist+track identity is still required by the matcher.
+        if re.search(r'[ァ-ヺー]', left_raw + right_raw):
+            left_skeletons = {_phonetic_title_skeleton(a) for a in left
+                              if not _has_nonlatin_name(a)}
+            right_skeletons = {_phonetic_title_skeleton(b) for b in right
+                               if not _has_nonlatin_name(b)}
+            left_skeletons.discard('')
+            right_skeletons.discard('')
+            if any(len(key) >= 3 for key in left_skeletons.intersection(right_skeletons)):
+                return 1
+    if any(len(a) >= 4 and len(b) >= 4 and (a in b or b in a)
+           for a in left for b in right):
         return 1
     return 0
 
@@ -6517,7 +7528,7 @@ def _top_keys(path):
     if not path.startswith(root + os.sep):
         return None
     fa = norm(path[len(root) + 1:].split(os.sep, 1)[0])
-    return fa, to_romaji(fa)
+    return fa, to_romaji(fa), frozenset(_artist_index_keys(fa, _LIB_ARTIST_NAME_MAP))
 
 
 @lru_cache(maxsize=None)
@@ -6530,9 +7541,9 @@ def _alb_folder(path):
     name = os.path.basename(d)
     if _DISC_DIR.match(name):
         name = os.path.basename(os.path.dirname(d))
-    # Prefer a curated English translation/official title, then a legacy alias/romanization.
-    fixed = _preferred_name(name)
-    return norm_bare(fixed if fixed else name)
+    # Keep the native folder spelling: _album_match expands translation and phonetic
+    # aliases on both sides instead of selecting only one preferred form here.
+    return name
 
 
 def _close1(word, by_len, cutoff):
@@ -6623,6 +7634,11 @@ class _LibPrep:
 
 
 _PREP = None
+# Path -> normalized embedded track-artist keys. Used to reject a filename/folder match
+# when its actual ARTIST tag belongs to a different performer. Restored with the index cache.
+_LIB_TRACK_ARTISTS = {}
+# Normalized Navidrome artist label map, used to bridge native names to curated bilingual displays.
+_LIB_ARTIST_NAME_MAP = {}
 
 
 def _get_prep(by_full, by_artist, by_strict, path_qual):
@@ -6659,6 +7675,23 @@ def _qualifier_only_component(component):
     cleaned = re.sub(r'\b(?:19|20)\d{2}\b|\b\d+\b', ' ', cleaned)
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     return found and not cleaned
+
+
+def _title_differs_only_by_suffix_qualifier(left, right):
+    """True only when one title is a prefix of the other and the extra suffix is a known qualifier.
+
+    Arbitrary containment is unsafe: "These Walls" must not match "Beyond These Walls" and
+    "1985" must not match "1985 (BFS Version)". A real suffix such as "- Live" stays eligible.
+    """
+    left_words = norm_bare(left).split()
+    right_words = norm_bare(right).split()
+    if not left_words or not right_words or left_words == right_words:
+        return False
+    if len(left_words) < len(right_words) and right_words[:len(left_words)] == left_words:
+        return _qualifier_only_component(' '.join(right_words[len(left_words):]))
+    if len(right_words) < len(left_words) and left_words[:len(right_words)] == right_words:
+        return _qualifier_only_component(' '.join(left_words[len(right_words):]))
+    return False
 
 
 def _candidate_title_segment(path, requested_title):
@@ -6830,8 +7863,22 @@ def _find_match_impl(prep, by_full, by_artist, by_strict, path_qual, artist, alb
                      title, threshold, _trace=None, exclude_paths=None, exact_only=False):
     excluded = {str(path) for path in (exclude_paths or ())}
 
-    def _allowed(path):
-        return str(path) not in excluded
+    def _allowed(path, fuzzy_artist=False):
+        key = str(path)
+        if key in excluded:
+            return False
+        embedded = _LIB_TRACK_ARTISTS.get(key)
+        if not embedded:
+            return True
+        if artist_filter_keys.intersection(embedded):
+            return True
+        # ARTIST/ARTISTS is an identity constraint, not a ranking hint. Fuzzy artist
+        # similarity may be used only for untagged files (which have no embedded entry).
+        # Allowing fuzzy fallback here can re-admit a file explicitly credited to another act.
+        if _trace is not None:
+            _trace.append(('artist-tag-reject', key, '', '', '', '',
+                           ', '.join(sorted(embedded))))
+        return False
 
     # override per-singolo brano (FORCE_ARTIST da exportify_names.json)
     _fk = norm(f"{artist} - {title}")
@@ -6853,6 +7900,11 @@ def _find_match_impl(prep, by_full, by_artist, by_strict, path_qual, artist, alb
     akeys = set()
     for a in split_artists(artist, by_artist):
         for base in {a, ALIASES.get(a, a), _canon(a)} - {''}:
+            # Use the same full script/translation/romanization expansion for the query
+            # that scan_library uses for folder and embedded artist identities. The old
+            # query side used only one to_romaji() spelling and could not reach reverse-order
+            # forms such as Ryo Fukui when the library indexed Fukui Ryou / 福居良.
+            akeys |= _artist_index_keys(base, _LIB_ARTIST_NAME_MAP)
             akeys |= _variants(base)
     if not nt:
         # titolo che norm() svuota ('(Nice Dream)'): riprova tenendo le parentesi
@@ -6860,6 +7912,7 @@ def _find_match_impl(prep, by_full, by_artist, by_strict, path_qual, artist, alb
         nts = {nt, ''.join(nt.split())} if nt else set()
     else:
         nts = _variants(nt)
+        nts |= _title_match_keys(title)
         nts |= {''.join(v.split()) for v in list(nts)}
         # 'Orion - Remastered' -> 'orion'; 'Go - Extended Mix' -> 'go'
         first = norm(title.split(' - ')[0])
@@ -6874,8 +7927,10 @@ def _find_match_impl(prep, by_full, by_artist, by_strict, path_qual, artist, alb
     # m3u veniva riscritta (perdendo le modifiche fatte dai client)
     akeys = sorted(akeys)
     nts = sorted(nts)
+    # Track tags are the final authority when present; include full composite credits and aliases.
+    artist_filter_keys = set(akeys) | _artist_index_keys(artist, _LIB_ARTIST_NAME_MAP)
 
-    nalb = norm_bare(_preferred_name(album) or album)
+    nalb = str(album or '')
     na_set = {na}
     _r = to_romaji(na)
     if _r:
@@ -6889,8 +7944,10 @@ def _find_match_impl(prep, by_full, by_artist, by_strict, path_qual, artist, alb
         tk = _top_keys(path)
         if tk is None:
             return 1
-        fa, fr = tk
+        fa, fr, folder_artist_keys = tk
         if fa in na_set:
+            return 2
+        if artist_filter_keys.intersection(folder_artist_keys):
             return 2
         return 2 if fr and fr in na_set else 1
 
@@ -6911,16 +7968,17 @@ def _find_match_impl(prep, by_full, by_artist, by_strict, path_qual, artist, alb
     # 0) STRICT: titolo INTERO identico. Alcuni filename hanno un suffisso
     # separato ('Pictures of You - Live'), quindi possono esporre anche il titolo
     # base nello strict index: il penalty score fa vincere la versione pulita.
-    st_full = norm_bare(title)
-    if st_full:
+    strict_query_keys = _title_match_keys(title) | ({norm_bare(title)} if norm_bare(title) else set())
+    if strict_query_keys:
         cands = []
         for a in akeys:
-            for pth in (by_strict or {}).get((a, st_full), []):
-                if not _allowed(pth):
-                    continue
-                cands.append((pth, _alb_score(pth),
-                              (path_qual or {}).get(pth, False), 0,
-                              _artist_score(pth), 2))
+            for st_full in sorted(strict_query_keys):
+                for pth in (by_strict or {}).get((a, st_full), []):
+                    if not _allowed(pth):
+                        continue
+                    cands.append((pth, _alb_score(pth),
+                                  (path_qual or {}).get(pth, False), len(st_full),
+                                  _artist_score(pth), 2))
         if cands:
             if _trace is not None:
                 for c in cands:
@@ -7012,7 +8070,9 @@ def _find_match_impl(prep, by_full, by_artist, by_strict, path_qual, artist, alb
                 continue
             matched = []
             for lt in lts4:
-                if t in lt or lt in t:
+                if (t in lt or lt in t) and _title_differs_only_by_suffix_qualifier(t, lt):
+                    # Il contenimento e' ammesso soltanto se la differenza e' un qualificatore
+                    # riconosciuto in coda (Live/Remaster/Extended ecc.), non parole del titolo.
                     # specificita' = CIO' che ha matchato: t in lt -> vale tutta
                     # la variante t; lt in t -> vale solo la chiave corta lt.
                     # RANK 0: il contenimento non batte MAI l'exact match —
@@ -7070,7 +8130,7 @@ def _find_match_impl(prep, by_full, by_artist, by_strict, path_qual, artist, alb
                 close_t = _close1(t, lens, max(threshold, 0.85))
                 if close_t is not None:
                     for pth in idx[close_t]:
-                        if not _allowed(pth):
+                        if not _allowed(pth, fuzzy_artist=True):
                             continue
                         hits.append((pth, _alb_score(pth), _qual(close_t, pth),
                                      len(t), _artist_score(pth), 1))
@@ -7309,8 +8369,10 @@ def report_missing(files, by_full, by_artist, by_strict, path_qual, threshold, o
                 track_key = (artist, album, title)
                 _lidarr_record_playlist_album(track_key, row, lidarr_columns,
                                               fallback_artist=artist, source=playlist_label)
-                path = find_match(by_full, by_artist, by_strict, path_qual,
-                                  artist, album, title, threshold)
+                proxy_source = (_spotify_proxy_source_for_track(artist, album, title)
+                                if local_meta else None)
+                path = proxy_source or find_match(by_full, by_artist, by_strict, path_qual,
+                                                   artist, album, title, threshold)
                 if not path and album:
                     # Mantieni il match permissivo per la diagnosi della libreria, ma
                     # non perdere l'album Spotify originale come candidato Lidarr.
@@ -7525,7 +8587,7 @@ def process_csv(csv_path, by_full, by_artist, by_strict, path_qual, args, user=N
             return False
 
         matched_by_index, missing_by_index = {}, {}
-        seen, skipped, local_rows = 0, 0, 0
+        seen, skipped, local_rows, proxy_local_rows = 0, 0, 0, 0
         seen_paths = set()
         rows = list(reader)
         prepared_rows = []
@@ -7542,7 +8604,7 @@ def process_csv(csv_path, by_full, by_artist, by_strict, path_qual, args, user=N
                     artist = ov.get('artist', artist)
                     album = ov.get('album', album)
             prepared_rows.append({'index': source_index, 'row': row, 'title': title,
-                                  'artist': artist, 'album': album,
+                                  'artist': artist, 'album': album, 'local_uri': bool(local_meta),
                                   'valid': bool(title and artist)})
 
         def _assignment_priority(item):
@@ -7550,7 +8612,10 @@ def process_csv(csv_path, by_full, by_artist, by_strict, path_qual, args, user=N
             if not item['valid']:
                 return (3, 0, 0, item['index'])
             artist_name, album_name, track_title = item['artist'], item['album'], item['title']
+            strict_titles = _title_match_keys(track_title)
             strict_title = norm_bare(track_title)
+            if strict_title:
+                strict_titles.add(strict_title)
             artist_keys = set()
             for component in split_artists(artist_name, by_artist):
                 for base_name in {component, ALIASES.get(component, component), _canon(component)} - {''}:
@@ -7559,10 +8624,10 @@ def process_csv(csv_path, by_full, by_artist, by_strict, path_qual, args, user=N
                     if romanized:
                         artist_keys.add(romanized)
                         artist_keys.add(''.join(romanized.split()))
-            strict_paths = {path for akey in artist_keys
-                            for path in (by_strict or {}).get((akey, strict_title), ())}
-            full_paths = {path for akey in artist_keys
-                          for path in (by_full or {}).get((akey, norm(album_name), norm(track_title)), ())}
+            strict_paths = {path for akey in artist_keys for title_key in strict_titles
+                            for path in (by_strict or {}).get((akey, title_key), ())}
+            full_paths = {path for akey in artist_keys for title_key in strict_titles
+                          for path in (by_full or {}).get((akey, norm(album_name), title_key), ())}
             exact_paths = strict_paths or full_paths
             # Unique strict matches have priority; among ties, longer full titles carry
             # more distinguishing information (e.g. Pts. 1-5 vs Pts. 6-9).
@@ -7584,8 +8649,14 @@ def process_csv(csv_path, by_full, by_artist, by_strict, path_qual, args, user=N
             if album:
                 _lidarr_record_playlist_album(track_key, row, lidarr_columns,
                                               fallback_artist=artist, source=f'{user}: {pl_name}')
-            path = find_match(by_full, by_artist, by_strict, path_qual,
-                              artist, album, title, args.threshold)
+            # The proxy manifest is a reverse map for Spotify Local Files only. Normal
+            # catalog tracks must continue through the ordinary library matcher.
+            proxy_source = (_spotify_proxy_source_for_track(artist, album, title)
+                            if item.get('local_uri') else None)
+            path = proxy_source or find_match(by_full, by_artist, by_strict, path_qual,
+                                               artist, album, title, args.threshold)
+            if proxy_source:
+                proxy_local_rows += 1
             if not path and album:
                 # Il brano puo' esistere sotto un'altra release: conserva il file per la M3U,
                 # ma segnala a Lidarr l'album Spotify originale da monitorare.
@@ -7679,7 +8750,8 @@ def process_csv(csv_path, by_full, by_artist, by_strict, path_qual, args, user=N
             if spotify_name and base != legacy_base:
                 _remove_legacy_playlist(root, user, legacy_base, legacy_folder, out_path, args.dry_run)
         print(f"{tag}{out_path.name}: invariata (modifiche lato client preservate)"
-              f"{f', {local_rows} tracce Spotify Local Files' if local_rows else ''}")
+              f"{f', {local_rows} tracce Spotify Local Files' if local_rows else ''}"
+          f"{f', {proxy_local_rows} proxy Local Files rimappati ai sorgenti originali' if proxy_local_rows else ''}")
         # la m3u non si tocca, ma il .missing.txt si': se una riga prima mancante ora
         # combacia con un file GIA' presente nella playlist (duplicato scartato) i percorsi
         # non cambiano e il vecchio report restava con righe false
@@ -7707,7 +8779,8 @@ def process_csv(csv_path, by_full, by_artist, by_strict, path_qual, args, user=N
     print(f"{mode}{tag}{out_path.name}: {len(matched)}/{seen} match"
           f"{f', {len(missing)} mancanti' if missing else ''}"
           f"{f', {skipped} righe vuote saltate' if skipped else ''}"
-          f"{f', {local_rows} tracce Spotify Local Files' if local_rows else ''}")
+          f"{f', {local_rows} tracce Spotify Local Files' if local_rows else ''}"
+          f"{f', {proxy_local_rows} proxy Local Files rimappati ai sorgenti originali' if proxy_local_rows else ''}")
     if missing:
         rep = out_dir / f"{base}.missing.txt"
         if not args.dry_run:
@@ -8520,7 +9593,7 @@ def run_romaji_tags(dry_run=False, base=None, files_only=None):
 # (path + mtime + dimensione): un file modificato (anche dallo script stesso)
 # viene riletto, gli altri no. Le letture a freddo sono parallele.
 
-PROBE_CACHE = CACHE_DIR / 'probe_cache_v5.json'   # include anche i tag disc/discnumber per il dedupe
+PROBE_CACHE = CACHE_DIR / 'probe_cache_v7.json'   # include anche le date ID3 native distinte
 for _old in ('probe_cache.json', 'probe_cache_v2.json', 'probe_cache_v3.json'):      # formati precedenti
     try:
         (CACHE_DIR / _old).unlink()
@@ -8586,6 +9659,59 @@ def _ffprobe_raw(key):
         return None
 
 
+def _first_metadata_text(value):
+    """Return the first non-empty textual value from a Mutagen frame/atom."""
+    values = value if isinstance(value, (list, tuple)) else [value]
+    for item in values:
+        text_value = str(item or '').strip()
+        if text_value:
+            return text_value
+    return ''
+
+
+def _augment_native_release_dates(path, tags):
+    """Read distinct native recording/release date fields where ffprobe conflates them."""
+    suffix = Path(path).suffix.lower()
+    if suffix == '.mp3':
+        try:
+            from mutagen.id3 import ID3, ID3NoHeaderError
+            try:
+                audio_tags = ID3(str(path))
+            except ID3NoHeaderError:
+                return
+        except ImportError:
+            return
+        def frame_values(frame_id):
+            values = []
+            for frame in audio_tags.getall(frame_id):
+                values.extend(getattr(frame, 'text', []) or [])
+            return values
+        recording_date = _first_metadata_text(frame_values('TDRC'))
+        release_date = _first_metadata_text(frame_values('TDRL'))
+        legacy_year = _first_metadata_text(frame_values('TYER'))
+        if recording_date:
+            tags['date'] = recording_date
+        elif release_date or legacy_year:
+            # ffprobe's generic `date` came from TDRL/TYER when no TDRC exists.
+            tags.pop('date', None)
+        if release_date:
+            tags['releasedate'] = release_date
+        elif legacy_year and not str(tags.get('year') or '').strip():
+            tags['year'] = legacy_year
+        return
+
+    if suffix in {'.m4a', '.mp4'}:
+        try:
+            from mutagen.mp4 import MP4
+            audio = MP4(str(path))
+            release_date = _first_metadata_text((audio.tags or {}).get('©day'))
+            if release_date:
+                tags['releasedate'] = release_date
+                tags.pop('date', None)
+        except (ImportError, OSError, ValueError):
+            return
+
+
 def _probe_entry(path):
     global _PROBE_DIRTY
     key = str(path)
@@ -8608,6 +9734,8 @@ def _probe_entry(path):
     if res is None:
         return None
     tags, dur, embedded_art = res
+    tags = dict(tags)
+    _augment_native_release_dates(key, tags)
     ent = [st.st_mtime_ns, st.st_size,
            {k: v for k, v in tags.items() if k in _PROBE_KEEP}, dur, embedded_art]
     mem[key] = ent
@@ -8635,13 +9763,8 @@ def probe(path: Path):
         tags['originaldate'] = tags['tdor']
     if 'release_date' in tags and 'releasedate' not in tags:
         tags['releasedate'] = tags['release_date']
-    # ffprobe normalizes MP3 TDRL and MP4/M4A ©day to the generic `date` key.
-    # Navidrome also treats those values as RELEASEDATE for its Album PID. Promote
-    # that fallback here so the repair cache sees the value it has just written and
-    # does not rewrite the same MP3/M4A tag on every subsequent run. An explicit
-    # RELEASEDATE (notably FLAC Vorbis comments) always takes precedence.
-    if 'date' in tags and not str(tags.get('releasedate') or '').strip():
-        tags['releasedate'] = tags['date']
+    # DATE is recording date (ID3 TDRC), not album release date. Only explicit
+    # RELEASEDATE/TDRL/©day or the YEAR alias may populate Navidrome's releasedate.
     if 'year' in tags and not str(tags.get('releasedate') or '').strip():
         tags['releasedate'] = tags['year']
     return tags
@@ -8737,7 +9860,8 @@ def majority(tags_list, key):
 def write_flac(path: Path, targets: dict):
     vorbis = {'album': 'ALBUM', 'albumartist': 'ALBUMARTIST',
               'date': 'DATE', 'originaldate': 'ORIGINALDATE', 'releasedate': 'RELEASEDATE',
-              'albumartists': 'ALBUMARTISTS', 'albumversion': 'ALBUMVERSION',
+              'albumartists': 'ALBUMARTISTS', 'artists': 'ARTISTS',
+              'albumversion': 'ALBUMVERSION',
               'musicbrainz_albumid': 'MUSICBRAINZ_ALBUMID',
               'musicbrainz_releasegroupid': 'MUSICBRAINZ_RELEASEGROUPID',
               'musicbrainz_albumtype': 'MUSICBRAINZ_ALBUMTYPE',
@@ -8745,8 +9869,18 @@ def write_flac(path: Path, targets: dict):
               # di unify. Mancavano: KeyError su OGNI FLAC (la regola 'artist' ripiegava
               # su ffmpeg, la riparazione falliva e riprovava ogni notte)
               'title': 'TITLE', 'artist': 'ARTIST'}
-    _flac_set_multi(path, {vorbis[k]: ([] if v is None else [str(v)])
-                           for k, v in targets.items()})
+    updates = {}
+    for key, value in targets.items():
+        if key not in vorbis:
+            continue
+        if value is None:
+            values = []
+        elif isinstance(value, (list, tuple, set)):
+            values = [str(item) for item in value if item is not None and str(item).strip()]
+        else:
+            values = [str(value)]
+        updates[vorbis[key]] = values
+    _flac_set_multi(path, updates)
 
 
 CODEC_FOR = {'.flac': 'flac', '.mp3': 'libmp3lame', '.m4a': 'aac',
@@ -8767,6 +9901,8 @@ def write_ffmpeg(path: Path, targets: dict, tmp: Path, codec: str = None):
             # mappata da ffmpeg e finiva in un frame TXXX *accanto* al TPE2 originale:
             # l'mp3 aveva due album artist e Navidrome mostrava un artista in piu'.
             k = 'album_artist'
+        if isinstance(v, (list, tuple, set)):
+            v = ND_ARTIST_JOINER.join(str(item) for item in v if item is not None and str(item).strip())
         args += ['-metadata:s:a:0' if ogg else '-metadata', f'{k}={"" if v is None else v}']
     args.append(str(tmp))
     subprocess.run(args, capture_output=True, timeout=600, check=True)
@@ -8958,6 +10094,54 @@ def _dominant_original_date(tags):
     return sorted(exact_counts, key=lambda value: (-exact_counts[value], -len(value), value))[0]
 
 
+def _single_track_foreign_albumartist_override(album, files, tags, known_artist_names=None):
+    """Correct a one-track release whose albumartist was inherited from the wrong folder.
+
+    This is deliberately narrow: one audio file, a matching ALBUM title, an explicit track
+    ARTIST/ARTISTS credit different from the parent artist folder, and an existing
+    ALBUMARTIST that is blank or still points at that folder. Multi-track albums and files
+    with a different deliberate album-artist credit are left untouched.
+    """
+    album = Path(album)
+    if len(files) != 1 or len(tags) != 1:
+        return {}
+    tag = tags[0] if isinstance(tags[0], dict) else {}
+    track_parts = _track_artist_components(tag, known_artist_names or {})
+    raw_track_artist = str(tag.get('artist') or tag.get('artists') or '').strip()
+    if not raw_track_artist or not track_parts:
+        return {}
+    folder_artist = str(album.parent.name or '').strip()
+    if not folder_artist or _spotify_proxy_norm(folder_artist) in {
+            'various artists', 'various', 'va', 'soundtrack', 'ost', 'unknown artist'}:
+        return {}
+    folder_parts = _albumartist_credit_parts(folder_artist, known_artist_names or {}) or [folder_artist]
+    if any(_artist_values_equivalent(track_part, folder_part)
+           for track_part in track_parts for folder_part in folder_parts):
+        return {}
+
+    tagged_album = str(tag.get('album') or '').strip()
+    folder_album = str(album.name or '').strip()
+    album_keys = set(_album_title_keys(tagged_album)) if tagged_album else set()
+    folder_keys = set(_album_title_keys(folder_album)) if folder_album else set()
+    if not tagged_album or not album_keys or not folder_keys or not album_keys.intersection(folder_keys):
+        return {}
+
+    current_values = [str(tag.get(key) or '').strip()
+                      for key in ('albumartist', 'album_artist', 'albumartists')]
+    current_parts = [part for value in current_values if value
+                     for part in _albumartist_credit_parts(value, known_artist_names or {})]
+    # Never overwrite an explicit, coherent album credit belonging to another artist.
+    # Only repair the stale parent-folder artist (or a blank field).
+    if current_parts and not all(
+            any(_artist_values_equivalent(part, folder_part)
+                for folder_part in folder_parts)
+            for part in current_parts):
+        return {}
+
+    plural_credit = str(tag.get('artists') or raw_track_artist).strip()
+    return {'albumartist': raw_track_artist, 'albumartists': plural_credit}
+
+
 def run_unify(dry_run=False, base=None, album_dirs_only=None):
     base = Path(base) if base else LIBRARY_ROOT
     if not dry_run:
@@ -9101,6 +10285,17 @@ def run_unify(dry_run=False, base=None, album_dirs_only=None):
             if top is None:
                 continue
             targets[k] = top
+        # A stray single-track release can be stored in an artist folder while its track
+        # credit belongs to someone else (e.g. Warface, Mish under Joey Valence & Brae).
+        # In that precise case, folder-derived ALBUMARTIST is wrong even though ARTIST was
+        # correctly preserved by the matching/artwork guards. Correct both singular and
+        # plural album-artist comments so Navidrome no longer credits the parent artist.
+        foreign_credit_updates = _single_track_foreign_albumartist_override(
+            album, files, tags, known_artist_names)
+        if foreign_credit_updates:
+            targets.update(foreign_credit_updates)
+            print(f"[artist-identity][single-track-repair] {album.parent.name} / {album.name}: "
+                  f"ALBUMARTIST -> {foreign_credit_updates['albumartist']!r}")
         # If at least one M4A/MP4 lacks MusicBrainz IDs, those IDs cannot be made
         # consistent in every format; clear them from writable files instead of leaving
         # an album split between tagged FLACs and an untagged lossy copy. Conflicting IDs
@@ -9145,30 +10340,21 @@ def run_unify(dry_run=False, base=None, album_dirs_only=None):
                 if f.suffix.lower() == '.flac':
                     os.replace(f, backup)
                     try:
-                        write_flac(backup, diff)
+                        albumartist_diff = {key: value for key, value in diff.items()
+                                            if key in {'albumartist', 'albumartists', 'album_artist'}}
+                        other_diff = {key: value for key, value in diff.items()
+                                      if key not in {'albumartist', 'albumartists', 'album_artist'}}
+                        if albumartist_diff:
+                            _flac_update_albumartist_fields(backup, albumartist_diff)
+                        if other_diff:
+                            write_flac(backup, other_diff)
+                        os.replace(backup, f)
                     except Exception:
-                        os.replace(backup, f)
-                        tmp = _metadata_temp_path(f)
-                        try:
-                            write_ffmpeg(f, diff, tmp)
-                        except Exception:
-                            tmp.unlink(missing_ok=True)
-                            write_ffmpeg(f, diff, tmp,
-                                         codec=CODEC_FOR.get(f.suffix.lower(), 'flac'))
-                        os.replace(f, backup)
-                        os.replace(tmp, f)
-                    else:
-                        os.replace(backup, f)
+                        if backup.exists() and not f.exists():
+                            os.replace(backup, f)
+                        raise
                 else:
-                    tmp = _metadata_temp_path(f)
-                    try:
-                        write_ffmpeg(f, diff, tmp)
-                    except Exception:
-                        tmp.unlink(missing_ok=True)
-                        write_ffmpeg(f, diff, tmp,
-                                     codec=CODEC_FOR.get(f.suffix.lower(), 'flac'))
-                    os.replace(f, backup)
-                    os.replace(tmp, f)
+                    _rewrite_nonflac(f, diff)
                 invalidate_probe_cache([f])
                 changed_files += 1
             except Exception as e:
@@ -9593,6 +10779,596 @@ def _unify_cross_album_dirs(dirs, dry_run=False, disc_only=False):
     print(f'cross-folder albums: {fixed_groups} gruppi esatti/alias | '
           f'{changed_files} file aggiornati | {len(fuzzy_pairs)} candidati fuzzy solo report | {errors} errori')
     return fixed_groups, changed_files, errors
+
+
+def _compilation_year(album, tags):
+    """Best stable release year for a candidate compilation folder."""
+    values = []
+    for tag in tags or []:
+        raw = (tag.get('originaldate') or tag.get('date') or tag.get('releasedate') or
+               tag.get('year') or '')
+        match = re.search(r'\b((?:18|19|20)\d{2})\b', str(raw))
+        if match:
+            values.append(match.group(1))
+    if not values:
+        match = re.search(r'\b((?:18|19|20)\d{2})\b', str(Path(album).name))
+        if match:
+            values.append(match.group(1))
+    if not values:
+        return ''
+    counts = Counter(values)
+    year, count = counts.most_common(1)[0]
+    return year if count / len(values) >= 0.5 else ''
+
+
+def _compilation_generic_albumartist(tags, known_names=None):
+    for tag in tags or []:
+        raw = str(tag.get('albumartist') or tag.get('album_artist') or '').strip()
+        if not raw:
+            continue
+        for part in _albumartist_credit_parts(raw, known_names):
+            if norm(part) in _GENERIC_ARTIST_NAMES or _is_unknown_artist(part):
+                return True
+    return False
+
+
+def _compilation_marker(album, tags):
+    text = ' '.join([str(Path(album).name)] + [
+        str(tag.get('musicbrainz_albumtype') or '') + ' ' + str(tag.get('genre') or '')
+        for tag in (tags or [])]).casefold()
+    return bool(re.search(r'\b(?:various\s+artists|soundtrack|ost|compilation|original\s+(?:game|motion\s+picture|film)\s+score)\b', text))
+
+
+def _compilation_artist_display(value, known_names=None):
+    raw = str(value or '').strip()
+    if not raw or norm(raw) in _GENERIC_ARTIST_NAMES or _is_unknown_artist(raw):
+        return ''
+    preferred = _artist_known_match(raw, known_names or {})
+    if not preferred:
+        preferred = _known_artist_display(raw, known_names or {})
+    candidate = str(preferred or raw).strip()
+    # Use the already-established catalog spelling when available; do not call translators.
+    return candidate
+
+
+def _compilation_credit_key(value, known_names=None):
+    return frozenset(_artist_identity_keys(value, known_names) or {norm(value)})
+
+
+def _compilation_record(album, files, known_names):
+    tags = [probe(f) for f in files]
+    title_values = [Path(album).name]
+    album_values = [str(t.get('album') or '').strip() for t in tags
+                    if str(t.get('album') or '').strip()]
+    if album_values:
+        counts = Counter(album_values)
+        dominant, count = counts.most_common(1)[0]
+        if len(files) == 1 or count >= max(2, (len(files) + 1) // 2):
+            title_values.append(dominant)
+    title_keys = set().union(*(_album_title_keys(v) for v in title_values))
+    year = _compilation_year(album, tags)
+    edition_markers = _album_explicit_edition_markers(title_values)
+    albumversions = {str(t.get('albumversion') or t.get('album_version') or '').strip().casefold()
+                     for t in tags if str(t.get('albumversion') or t.get('album_version') or '').strip()}
+    rgids = {str(t.get('musicbrainz_releasegroupid') or '').strip().casefold()
+             for t in tags if str(t.get('musicbrainz_releasegroupid') or '').strip()}
+    albumids = {str(t.get('musicbrainz_albumid') or '').strip().casefold()
+                for t in tags if str(t.get('musicbrainz_albumid') or '').strip()}
+    folder = Path(album).parent.name
+    folder_parts = _clean_artist_tag_components(folder, known_names)
+    if not folder_parts and norm(folder) not in _GENERIC_ARTIST_NAMES:
+        folder_parts = [_compilation_artist_display(folder, known_names) or folder]
+    folder_keys = set().union(*(_compilation_credit_key(part, known_names) for part in folder_parts)) \
+        if folder_parts else set()
+    # Reuse the same all-files filename confirmation already relied on by artist_names.
+    # This is critical for albums where ARTIST is a track-specific/guest credit rather
+    # than the artist-folder contributor (PACIFIC is one such example).
+    confirmed_groups = _confirmed_folder_artist_album_groups(Path(album).parent, files)
+    confirmed_filename_files = set(confirmed_groups.get(Path(album), ()))
+    filename_folder_confirmed = bool(files and len(confirmed_filename_files) == len(files) and
+                                     {Path(f) for f in files} == confirmed_filename_files)
+    valid_credits = 0
+    folder_matches = 0
+    track_keys = set()
+    track_numbers = set()
+    disc_numbers = set()
+    authors_by_file = {}
+    inferred_by_file = {}
+    filename_authors_by_file = {}
+    for f, tag in zip(files, tags):
+        parts = _track_artist_components(tag, known_names)
+        # A missing/generic ARTIST can be recovered only from an explicit trailing
+        # filename credit. A folder name alone never overwrites a valid track artist.
+        suffix_author = ''
+        stem_parts = Path(f).stem.rsplit(' - ', 1)
+        if len(stem_parts) == 2 and stem_parts[1].strip():
+            suffix_author = stem_parts[1].strip()
+        filename_author = ''
+        if suffix_author and _filename_suffix_artist_matches(f, folder):
+            filename_author = (_compilation_artist_display(suffix_author, known_names) or
+                               _compilation_artist_display(folder, known_names) or folder)
+        filename_authors_by_file[str(f)] = filename_author
+        inferred = False
+        if not parts and filename_author:
+            parts = [filename_author]
+            inferred = True
+        elif not parts and suffix_author and norm(folder) in _GENERIC_ARTIST_NAMES:
+            # In a Various Artists root the track filename may still carry an explicit
+            # trailing performer. Trust it only when Navidrome already knows that artist.
+            suffix_display = _artist_known_match(suffix_author, known_names) or known_names.get(norm(suffix_author))
+            if suffix_display:
+                parts = [suffix_display]
+                inferred = True
+        cleaned = []
+        for part in parts:
+            display = _compilation_artist_display(part, known_names) or str(part).strip()
+            if display and norm(display) not in _GENERIC_ARTIST_NAMES and not _is_unknown_artist(display):
+                if not any(_artist_values_equivalent(display, old) for old in cleaned):
+                    cleaned.append(display)
+        authors_by_file[str(f)] = cleaned
+        inferred_by_file[str(f)] = inferred
+        if cleaned:
+            valid_credits += 1
+            if folder_keys and any(
+                _compilation_credit_key(part, known_names) & folder_keys for part in cleaned
+            ):
+                folder_matches += 1
+        title = str(tag.get('title') or '').strip()
+        if title:
+            track_keys.add(norm_bare(title))
+        number = _track_number_for_file(f, tag)
+        if number is not None:
+            track_numbers.add(number)
+        disc = _disc_number_for_file(f, tag, Path(album))
+        if disc is not None:
+            disc_numbers.add(disc)
+    count = len(files)
+    folder_ratio = folder_matches / count if count else 0.0
+    credit_ratio = valid_credits / count if count else 0.0
+    folder_confirmed = bool(folder_parts and count >= 2 and folder_matches >= 2 and folder_ratio >= 0.5)
+    return {
+        'album': Path(album), 'files': list(files), 'tags': tags,
+        'title_values': title_values, 'title_keys': title_keys,
+        'year': year, 'edition_markers': edition_markers,
+        'albumversions': albumversions, 'rgids': rgids, 'albumids': albumids,
+        'folder': folder, 'folder_parts': folder_parts, 'folder_keys': folder_keys,
+        'folder_confirmed': folder_confirmed, 'folder_confirmed_by_filename': filename_folder_confirmed,
+        'folder_ratio': folder_ratio,
+        'credit_ratio': credit_ratio, 'valid_credits': valid_credits,
+        'authors_by_file': authors_by_file, 'inferred_by_file': inferred_by_file,
+        'filename_authors_by_file': filename_authors_by_file,
+        'track_keys': track_keys,
+        'track_numbers': track_numbers, 'disc_numbers': disc_numbers,
+        'generic_albumartist': _compilation_generic_albumartist(tags, known_names),
+        'compilation_marker': _compilation_marker(album, tags),
+    }
+
+
+def _compilation_records_compatible(a, b):
+    if not (a['title_keys'] & b['title_keys']):
+        return False
+    if a['edition_markers'] != b['edition_markers'] and (a['edition_markers'] or b['edition_markers']):
+        return False
+    if a['albumversions'] and b['albumversions'] and a['albumversions'] != b['albumversions']:
+        return False
+    if a['year'] and b['year'] and a['year'] != b['year']:
+        return False
+    if a['rgids'] and b['rgids'] and not (a['rgids'] & b['rgids']):
+        return False
+    if a['albumids'] and b['albumids'] and not (a['albumids'] & b['albumids']):
+        # Different release IDs can still belong to one release group, but without a
+        # common RGID we keep those editions separate instead of guessing.
+        if not (a['rgids'] and b['rgids'] and a['rgids'] & b['rgids']):
+            return False
+    left_folder = a['folder_keys']
+    right_folder = b['folder_keys']
+    if left_folder and right_folder and left_folder & right_folder:
+        return False
+    return True
+
+
+def _compilation_cluster_is_safe(records, external_album_credit=False):
+    if len(records) < 2:
+        return False
+    if any(not (r['folder_confirmed'] or r['generic_albumartist'] or
+                (external_album_credit and r.get('folder_confirmed_by_filename'))) for r in records):
+        return False
+    if any(r['credit_ratio'] < 0.5 for r in records):
+        return False
+    years = {r['year'] for r in records if r['year']}
+    if len(years) > 1:
+        return False
+    distinct_folders = {norm(r['folder']) for r in records
+                        if r['folder'] and norm(r['folder']) not in _GENERIC_ARTIST_NAMES}
+    authors = []
+    for r in records:
+        for parts in r['authors_by_file'].values():
+            for part in parts:
+                if not any(_artist_values_equivalent(part, old) for old in authors):
+                    authors.append(part)
+    if len(authors) < 2:
+        return False
+    total_files = sum(len(r['files']) for r in records)
+    all_track_keys = [key for r in records for key in r['track_keys']]
+    unique_track_ratio = len(set(all_track_keys)) / max(1, len(all_track_keys))
+    shared_rgids = set.intersection(*(set(r['rgids']) for r in records)) if all(r['rgids'] for r in records) else set()
+    strong_compilation = any(r['generic_albumartist'] or r['compilation_marker'] for r in records)
+    # A saved Spotify album row is an independent, user-selected album-level credit.
+    # Combined with strict per-file filename confirmation and coherent track titles,
+    # it can safely identify a non-soundtrack collaborative LP without relying on MB.
+    if external_album_credit:
+        return bool(len(distinct_folders) >= 2 and total_files >= 4 and
+                    all(r.get('folder_confirmed_by_filename') for r in records) and
+                    unique_track_ratio >= 0.75)
+    # Album-wide track positions must be disjoint and contiguous before a plain
+    # title such as PACIFIC is allowed to combine several artist roots. This is the
+    # key guard against pulling an unrelated same-named LP (e.g. 808 State - Pacific)
+    # into the multi-author release when dates/MBIDs are missing.
+    number_sets = [set(r['track_numbers']) for r in records]
+    number_evidence = bool(number_sets and all(number_sets) and
+                           not any(number_sets[i] & number_sets[j]
+                                   for i in range(len(number_sets)) for j in range(i + 1, len(number_sets))))
+    if number_evidence:
+        merged_numbers = set().union(*number_sets)
+        number_evidence = bool(merged_numbers and max(merged_numbers) - min(merged_numbers) + 1 == len(merged_numbers))
+    complete_shared_year = bool(len(years) == 1 and all(r['year'] for r in records))
+    # Multiple artist-root folders are not sufficient by themselves: two unrelated
+    # albums can share a short title. For a plain title such as PACIFIC require a shared
+    # year (or RGID) AND album-wide contiguous track positions. A soundtrack/compilation
+    # marker is stronger evidence, but still requires coherent per-folder artist credits
+    # and mostly unique track titles. This also keeps an unrelated 808 State - Pacific out.
+    multi_folder_evidence = (len(distinct_folders) >= 2 and total_files >= 4 and
+                             all(r['folder_confirmed'] for r in records) and
+                             unique_track_ratio >= 0.75 and
+                             ((complete_shared_year and number_evidence) or
+                              shared_rgids or strong_compilation))
+    return bool(shared_rgids or strong_compilation or multi_folder_evidence)
+
+
+def _compilation_contributors(records, known_names=None):
+    ordered_files = []
+    for record in records:
+        for f, tag in zip(record['files'], record['tags']):
+            disc = _disc_number_for_file(f, tag, record['album']) or 1
+            track = _track_number_for_file(f, tag)
+            ordered_files.append((disc, track if track is not None else 99999,
+                                  str(f).casefold(), record, f, tag))
+    ordered_files.sort(key=lambda item: (item[0], item[1], item[2]))
+    contributors = []
+    for _disc, _track, _path, record, f, tag in ordered_files:
+        parts = record['authors_by_file'].get(str(f), [])
+        # If ARTIST is absent/generic, a folder can provide the author only where its
+        # artist identity was independently confirmed by at least two tracks.
+        if not parts and record['folder_confirmed'] and record['folder_parts']:
+            parts = [_compilation_artist_display(record['folder_parts'][0], known_names)
+                     or record['folder_parts'][0]]
+        for part in parts:
+            if not part or norm(part) in _GENERIC_ARTIST_NAMES or _is_unknown_artist(part):
+                continue
+            existing = next((i for i, old in enumerate(contributors)
+                             if _artist_values_equivalent(part, old)), None)
+            if existing is None:
+                contributors.append(part)
+            else:
+                contributors[existing] = _prefer_bilingual_artist(contributors[existing], part)
+    return contributors, ordered_files
+
+
+def _compilation_album_label(records):
+    counts = Counter(str(tag.get('album') or '').strip()
+                     for r in records for tag in r['tags'] if str(tag.get('album') or '').strip())
+    candidates = list(counts) or [r['album'].name for r in records]
+    def score(value):
+        bilingual = _has_asian(value) and bool(re.search(r'\([^()]*[A-Za-z][^()]*\)', value))
+        edition_words = len(_ALBUM_EDITION_QUALIFIER.findall(value))
+        return (int(bilingual), counts.get(value, 0), -edition_words, len(value), value.casefold())
+    return max(candidates, key=score)
+
+
+def _compilation_tag_diff(f, tag, album_label, albumartist_display, contributors,
+                          track_artist=None, known_names=None):
+    diff = {}
+    if album_label and str(tag.get('album') or '').strip() != album_label:
+        diff['album'] = album_label
+    current_albumartist = str(tag.get('albumartist') or tag.get('album_artist') or '').strip()
+    if current_albumartist != albumartist_display:
+        diff['albumartist'] = albumartist_display
+    current_parts = _albumartist_credit_parts(str(tag.get('albumartists') or ''), known_names)
+    if len(current_parts) != len(contributors) or any(
+        not _artist_values_equivalent(current_parts[index], wanted)
+        for index, wanted in enumerate(contributors) if index < len(current_parts)
+    ):
+        diff['albumartists'] = list(contributors)
+    current_artist = str(tag.get('artist') or '').strip()
+    if track_artist and (not current_artist or _has_unknown_artist_component(current_artist) or
+                         norm(current_artist) in _GENERIC_ARTIST_NAMES):
+        diff['artist'] = track_artist
+        if tag.get('artists') and (_has_unknown_artist_component(str(tag.get('artists') or '')) or
+                                   norm(str(tag.get('artists') or '')) in _GENERIC_ARTIST_NAMES):
+            diff['artists'] = [track_artist]
+    return diff
+
+
+def _compilation_saved_album_rows(known_names=None):
+    """Read explicit album-level credits from saved-album and active track Exportify CSVs."""
+    root = Path(EXPORTIFY_DIR)
+    if not root.is_dir():
+        return []
+    rows = []
+    seen = set()
+    for path in _csv_files(root, recursive=True):
+        try:
+            with path.open('r', encoding='utf-8-sig', newline='') as fh:
+                reader = csv.DictReader(fh)
+                fields = reader.fieldnames or []
+                name_col = _csv_header(fields, 'Album Name', "Nome dell'album", 'Album')
+                artists_col = _csv_header(fields, 'Album Artist Name(s)', 'Album Artist Name',
+                                          'Album Artist', 'Nome artista album')
+                date_col = _csv_header(fields, 'Album Release Date', 'Release Date',
+                                       'Data di pubblicazione')
+                uri_col = _csv_header(fields, 'Album URI', 'Spotify Album URI', 'URI album')
+                # Track-playlist exports and saved_albums.csv both carry these fields.
+                # Using both is important: an album may appear in a playlist without
+                # also being present in the user's saved-album collection.
+                if not name_col or not artists_col:
+                    continue
+                for raw in reader:
+                    name = str(raw.get(name_col) or '').strip()
+                    artist_raw = str(raw.get(artists_col) or '').strip()
+                    if not name or not artist_raw:
+                        continue
+                    parts = _albumartist_credit_parts(artist_raw, known_names or {})
+                    contributors = []
+                    for part in parts:
+                        display = _compilation_artist_display(part, known_names)
+                        if not display:
+                            continue
+                        if not any(_artist_values_equivalent(display, old) for old in contributors):
+                            contributors.append(display)
+                    if len(contributors) < 2:
+                        continue
+                    release_date = str(raw.get(date_col) or '').strip() if date_col else ''
+                    album_uri = str(raw.get(uri_col) or '').strip() if uri_col else ''
+                    signature = (norm_bare(name), tuple(sorted(norm_bare(x) for x in contributors)),
+                                 release_date, album_uri)
+                    if signature in seen:
+                        continue
+                    seen.add(signature)
+                    rows.append({'name': name, 'artists': artist_raw,
+                                 'contributors': contributors,
+                                 'release_date': release_date, 'album_uri': album_uri,
+                                 'source': str(path)})
+        except (OSError, csv.Error, UnicodeError) as exc:
+            print(f'[compilation_albumartists][CSV] impossibile leggere {path}: {exc}',
+                  file=sys.stderr)
+    return rows
+
+
+def _compilation_saved_row_cluster(row, records, known_names=None):
+    """Find local artist-folder fragments covered by one explicit saved Spotify album row."""
+    known_names = known_names or {}
+    row_title_keys = set(_album_title_keys(row.get('name', '')))
+    contributors = list(row.get('contributors') or [])
+    if not row_title_keys or len(contributors) < 2:
+        return None
+    contributor_keys = [_compilation_credit_key(part, known_names) for part in contributors]
+    row_year_match = re.search(r'\b((?:18|19|20)\d{2})\b', str(row.get('release_date') or ''))
+    row_year = row_year_match.group(1) if row_year_match else ''
+    matched = []
+    matched_roots = set()
+    for record in records:
+        if not (row_title_keys & record['title_keys']):
+            continue
+        if not record.get('folder_confirmed_by_filename'):
+            continue
+        folder_parts = record.get('folder_parts') or []
+        if not folder_parts:
+            continue
+        folder_contributors = []
+        for folder_part in folder_parts:
+            key = _compilation_credit_key(folder_part, known_names)
+            if any(key & row_key for row_key in contributor_keys):
+                folder_contributors.append(folder_part)
+        # Every non-generic artist folder in the candidate must be named by the
+        # saved-album credit; an unrelated same-title album (e.g. 808 State - Pacific)
+        # is deliberately not pulled into the group.
+        if not folder_contributors or len(folder_contributors) != len(folder_parts):
+            continue
+        if record['credit_ratio'] < 0.5 or len(record['files']) < 2:
+            continue
+        if row_year and record.get('year') and row_year != record['year']:
+            continue
+        matched.append(record)
+        for part in folder_contributors:
+            matched_roots.add(norm_bare(part))
+    if len(matched) < 2 or len(matched_roots) < 2:
+        return None
+    # Do not bridge different known editions/release groups just because the CSV
+    # has a matching title and artist list.
+    for i, left in enumerate(matched):
+        for right in matched[i + 1:]:
+            if not _compilation_records_compatible(left, right):
+                return None
+    # Every Spotify album-level contributor must be evidenced locally either by a
+    # dedicated artist folder or by an explicit track-level artist credit.
+    local_credits = []
+    for record in matched:
+        local_credits.extend(record.get('folder_parts') or [])
+        for parts in record.get('authors_by_file', {}).values():
+            local_credits.extend(parts)
+    for contributor in contributors:
+        if not any(_artist_values_equivalent(contributor, local) for local in local_credits):
+            return None
+    total_files = sum(len(record['files']) for record in matched)
+    track_keys = [key for record in matched for key in record['track_keys']]
+    unique_ratio = len(set(track_keys)) / max(1, len(track_keys))
+    if total_files < 4 or unique_ratio < 0.75:
+        return None
+    years = {record['year'] for record in matched if record.get('year')}
+    if len(years) > 1:
+        return None
+    return matched
+
+
+def run_compilation_albumartists(dry_run=False, base=None):
+    """Merge artist-folder fragments of verified multi-author albums at tag level.
+
+    Track-level ARTIST remains the performer/writer of each song. Every track in a
+    confirmed compilation receives one identical ALBUMARTIST display (all contributors)
+    plus a multi-value ALBUMARTISTS list, which lets Navidrome group the release once.
+    No files are moved and no `Various Artists` placeholder is written as the final credit.
+    """
+    base = Path(base) if base else LIBRARY_ROOT
+    known_names = _navidrome_artist_name_map()
+    dirs = list(unify_album_dirs(base))
+    if not dirs:
+        print('compilation_albumartists: nessun album trovato')
+        return {'groups': 0, 'files': 0, 'errors': 0}
+    prefetch_probe((f for _album, files in dirs for f in files), 'compilation_albumartists')
+    records = [_compilation_record(album, files, known_names) for album, files in dirs]
+    saved_album_rows = _compilation_saved_album_rows(known_names)
+
+    # Bucket by every strict normalized/known title key. No fuzzy title comparisons are
+    # allowed here: an album's same-name sequel or unrelated release must remain separate.
+    buckets = {}
+    for record in records:
+        for key in record['title_keys']:
+            if key:
+                buckets.setdefault(key, []).append(record)
+    candidate_clusters = []
+    seen_clusters = set()
+    # Spotify's saved-album CSV is the authoritative album-level artist list chosen by
+    # the user. It allows plain multi-artist releases such as PACIFIC to merge even when
+    # there is no OST/Compilation tag and track ARTIST contains individual credits.
+    for row in saved_album_rows:
+        component = _compilation_saved_row_cluster(row, records, known_names)
+        if not component or not _compilation_cluster_is_safe(component, external_album_credit=True):
+            continue
+        cluster_key = tuple(sorted(str(r['album'].resolve()) for r in component))
+        if cluster_key in seen_clusters:
+            continue
+        seen_clusters.add(cluster_key)
+        candidate_clusters.append((component, list(row['contributors']), row))
+        print(f"[compilation_albumartists][CSV] {row['name']}: {len(component)} cartelle "
+              f"con credito salvato '{' • '.join(row['contributors'])}' "
+              f"({Path(row['source']).name})")
+    for key, bucket in buckets.items():
+        unique = []
+        seen_records = set()
+        for record in bucket:
+            identity = str(record['album'].resolve())
+            if identity not in seen_records:
+                seen_records.add(identity)
+                unique.append(record)
+        if len(unique) < 2:
+            continue
+        parent = list(range(len(unique)))
+        def find(index):
+            while parent[index] != index:
+                parent[index] = parent[parent[index]]
+                index = parent[index]
+            return index
+        def union(left, right):
+            a, b = find(left), find(right)
+            if a != b:
+                parent[b] = a
+        for i in range(len(unique)):
+            for j in range(i + 1, len(unique)):
+                if _compilation_records_compatible(unique[i], unique[j]):
+                    union(i, j)
+        components = {}
+        for i, record in enumerate(unique):
+            components.setdefault(find(i), []).append(record)
+        for component in components.values():
+            if len(component) < 2 or not _compilation_cluster_is_safe(component):
+                continue
+            cluster_key = tuple(sorted(str(r['album'].resolve()) for r in component))
+            if cluster_key in seen_clusters:
+                continue
+            seen_clusters.add(cluster_key)
+            candidate_clusters.append((component, None, None))
+
+    # A compilation stored under a single Various Artists folder still needs the real
+    # contributor list instead of the generic album-artist placeholder.
+    clustered_record_paths = {str(r['album'].resolve())
+                              for cluster, _saved_contributors, _saved_row in candidate_clusters
+                              for r in cluster}
+    for record in records:
+        # Do not let a soundtrack marker turn each one-artist folder of an already
+        # clustered release into a second, smaller compilation that would undo the merge.
+        if str(record['album'].resolve()) in clustered_record_paths:
+            continue
+        if not record['generic_albumartist']:
+            continue
+        if len(record['files']) < 3 or record['credit_ratio'] < 0.6:
+            continue
+        authors = []
+        for parts in record['authors_by_file'].values():
+            for part in parts:
+                if not any(_artist_values_equivalent(part, old) for old in authors):
+                    authors.append(part)
+        if len(authors) < 2:
+            continue
+        cluster_key = (str(record['album'].resolve()),)
+        if cluster_key not in seen_clusters:
+            seen_clusters.add(cluster_key)
+            candidate_clusters.append(([record], None, None))
+
+    changed_groups = changed_files = errors = 0
+    for cluster, saved_contributors, saved_row in candidate_clusters:
+        inferred_contributors, ordered_files = _compilation_contributors(cluster, known_names)
+        contributors = list(saved_contributors) if saved_contributors else inferred_contributors
+        if len(contributors) < 2:
+            continue
+        album_label = _compilation_album_label(cluster)
+        separator = str(ND_ARTIST_JOINER or ' • ')
+        albumartist_display = separator.join(contributors)
+        cluster_source = f'; {Path(saved_row["source"]).name}' if saved_row else ''
+        cluster_name = f'{album_label} ({len(cluster)} cartelle, {sum(len(r["files"]) for r in cluster)} tracce{cluster_source})'
+        planned = []
+        for _disc, _track, _path, record, f, tag in ordered_files:
+            track_artist = ''
+            parts = record['authors_by_file'].get(str(f), [])
+            current_track_artist = str(tag.get('artist') or '').strip()
+            needs_track_artist = (not current_track_artist or
+                                  _has_unknown_artist_component(current_track_artist) or
+                                  norm(current_track_artist) in _GENERIC_ARTIST_NAMES)
+            filename_artist = record.get('filename_authors_by_file', {}).get(str(f), '')
+            if needs_track_artist and filename_artist:
+                track_artist = filename_artist
+            elif needs_track_artist and record['inferred_by_file'].get(str(f)) and parts:
+                track_artist = '; '.join(parts)
+            elif needs_track_artist and not parts and record['folder_confirmed'] and record['folder_parts']:
+                track_artist = (_compilation_artist_display(record['folder_parts'][0], known_names)
+                                or record['folder_parts'][0])
+            diff = _compilation_tag_diff(f, tag, album_label, albumartist_display,
+                                         contributors, track_artist=track_artist,
+                                         known_names=known_names)
+            if diff:
+                planned.append((f, diff))
+        if not planned:
+            continue
+        print(f"{'[dry] ' if dry_run else ''}COMPILATION-ALBUMARTIST {cluster_name}: "
+              f"{albumartist_display}; ARTIST di traccia preservati"
+              f"{'; riparati i crediti vuoti/generici' if any('artist' in diff for _, diff in planned) else ''}"
+              f" | {len(planned)} file")
+        changed_groups += 1
+        if dry_run:
+            changed_files += len(planned)
+            continue
+        for f, diff in planned:
+            try:
+                if f.suffix.lower() == '.flac':
+                    write_flac(f, diff)
+                else:
+                    _rewrite_nonflac(f, diff)
+                changed_files += 1
+            except Exception as exc:
+                errors += 1
+                print(f'[ERRORE] COMPILATION-ALBUMARTIST {f}: {exc}', file=sys.stderr)
+    print(f'compilation_albumartists: {changed_groups} album/compilation raggruppati | '
+          f'{changed_files} file aggiornati | {errors} errori')
+    return {'groups': changed_groups, 'files': changed_files, 'errors': errors}
 
 
 def _keeper_score(f: Path, tags: dict):
@@ -10117,9 +11893,9 @@ def _remaining_artwork_phase_budget(args):
 def _remaining_proxy_phase_budget(args):
     if not (args.all and SPOTIFY_LOCAL_PROXY_CONFIG.get('enabled', True)):
         return 0
-    # The manual/local proxy builder is independent of Spotify OAuth; catalog auto-sync is not.
-    return 1 + int(bool(os.environ.get('SPOTIFY_CLIENT_ID') and
-                        os.environ.get('SPOTIFY_CLIENT_SECRET')))
+    # The builder always runs in --all. Catalog sync is a separate optional phase controlled
+    # by auto_sync, not by whether credentials happen to be present (cached scans are offline).
+    return 1 + int(bool(SPOTIFY_LOCAL_PROXY_CONFIG.get('auto_sync', True)))
 
 
 def _remaining_phase_budget_after_scan(args):
@@ -10233,6 +12009,14 @@ def _estimate_phase_total(args, selected_users=None, slskd_import_planned=None):
             names.extend(['report_missing_tracks', 'lidarr_sync'])
             if args.apply and not args.dry_run:
                 names.append('report_lidarr_unresolved_albums')
+        elif selected_utility == 'sync_spotify_proxy_config':
+            if not args.csv and not args.no_unzip:
+                fetch_will_run = bool(
+                    args.apply and not args.dry_run and _has_fetch_credentials(selected_users))
+                if fetch_will_run:
+                    names.append('fetch_exportify')
+                names.append('unzip_and_prune_csv')
+            names.append('sync_spotify_proxy_config')
         else:
             names.append(selected_utility)
         return len(names)
@@ -10281,7 +12065,7 @@ def _estimate_phase_total(args, selected_users=None, slskd_import_planned=None):
         return len(names)
     maintenance = _is_maintenance_mode(args)
     if args.unify_only:
-        names.append('album_unify')
+        names.extend(['album_unify', 'compilation_albumartists'])
         if not args.dry_run and not args.no_scan:
             names.append('navidrome_scan')
         return len(names)
@@ -10300,9 +12084,12 @@ def _estimate_phase_total(args, selected_users=None, slskd_import_planned=None):
             names.append('unzip_and_prune_csv')
         names.extend(['index_library', 'generate_m3u_playlists'])
         if not args.skip_date_heal: names.append('date_heal')
+        names.append('album_type_sync')
         if not args.skip_romaji: names.append('romaji_tags')
         if not args.skip_artist_names: names.append('artist_names')
-        if not args.skip_unify: names.append('album_unify')
+        if not args.skip_unify:
+            names.append('album_unify')
+            names.append('compilation_albumartists')
         if args.all:
             names.extend(['repair_album_groups', 'dedupe_cross_album_tracks', 'check_album_completeness'])
             if args.lidarr_sync:
@@ -10324,9 +12111,9 @@ def _estimate_phase_total(args, selected_users=None, slskd_import_planned=None):
     # sull'esito: vengono prenotati immediatamente prima di essere eseguiti.
     if not args.no_artwork_download and MISSING_ARTWORK_CONFIG.get('enabled', True):
         names.append('recover_and_embed_album_artwork')
-    if (args.all and SPOTIFY_LOCAL_PROXY_CONFIG.get('enabled', True) and
-            SPOTIFY_LOCAL_PROXY_CONFIG.get('auto_sync', True)):
-        names.append('sync_spotify_proxy_config')
+    if args.all and SPOTIFY_LOCAL_PROXY_CONFIG.get('enabled', True):
+        if SPOTIFY_LOCAL_PROXY_CONFIG.get('auto_sync', True):
+            names.append('sync_spotify_proxy_config')
         names.append('build_spotify_local_proxies')
     return len(names)
 
@@ -10466,6 +12253,7 @@ def run_phase(logname, fn, *args, _elapsed_override=None, **kwargs):
     started = time.perf_counter()
     result = None
     status = 'completata'
+    safe_metadata_pause = False
     capture = {'tail': ''}
     # Exactly one visible bar belongs to a phase. Measurable child work (ffprobe,
     # artist_names, etc.) delegates its label/count to this row; no nested rows are
@@ -10489,6 +12277,12 @@ def run_phase(logname, fn, *args, _elapsed_override=None, **kwargs):
         status = 'interrotta'
         _RUN_INTERRUPTED = True
         raise
+    except MBExhaustivePause:
+        status = 'pausa metadata (ripresa al prossimo avvio)'
+        safe_metadata_pause = True
+        _MB_EXHAUSTIVE_PAUSED[0] = True
+        if not _MB_EXHAUSTIVE_CONTINUE_PIPELINE[0]:
+            raise
     except SystemExit:
         status = 'uscita anticipata'
         raise
@@ -10510,7 +12304,7 @@ def run_phase(logname, fn, *args, _elapsed_override=None, **kwargs):
         elapsed = (float(_elapsed_override) if _elapsed_override is not None
                    else time.perf_counter() - started)
         _PHASE_TIMINGS.append((logname, elapsed))
-        if status != 'completata':
+        if status != 'completata' and not safe_metadata_pause:
             _RUN_FAILED_PHASES.append((logname, status))
         # Restore the previous phase context before closing; any child work after this
         # point must not accidentally be suppressed by a completed phase.
@@ -10600,6 +12394,7 @@ def _artist_variants(name):
             if r:
                 out.add(r)
             out |= rev.get(x, set())
+            out |= _name_identity_keys(x, include_reverse=True)
         for g in ARTIST_GROUPS:
             if out & g:
                 out |= g
@@ -11055,13 +12850,24 @@ def _write_mp4_tags_to_copy(source, target, updates):
                     audio.tags.pop(atom_key, None)
     for raw_key, value in updates.items():
         atom, freeform = key_map[str(raw_key).casefold()]
-        if value is None or value == '':
+        if value is None or value == '' or value == [] or value == ():
             audio.tags.pop(atom, None)
         elif freeform:
-            audio.tags[atom] = [MP4FreeForm(str(value).encode('utf-8'),
-                                             dataformat=AtomDataType.UTF8)]
+            values = (list(value) if isinstance(value, (list, tuple, set)) else [value])
+            clean_values = [str(item) for item in values if item is not None and str(item).strip()]
+            # ffprobe/FFmpeg exposes only the first value of repeated iTunes freeform
+            # atoms with the same description. Store the contributor list as one joined
+            # value; Navidrome's configured artist joiner can still split the credits.
+            if str(raw_key).casefold() == 'albumartists' and len(clean_values) > 1:
+                clean_values = [ND_ARTIST_JOINER.join(clean_values)]
+            audio.tags[atom] = [MP4FreeForm(item.encode('utf-8'), dataformat=AtomDataType.UTF8)
+                                for item in clean_values]
         else:
-            audio.tags[atom] = [str(value)]
+            if isinstance(value, (list, tuple, set)):
+                values = [str(item) for item in value if item is not None and str(item).strip()]
+            else:
+                values = [str(value)]
+            audio.tags[atom] = values
     audio.save()
     return True
 
@@ -11114,6 +12920,7 @@ def _write_mp3_tags_to_copy(source, target, updates):
         },
         'MusicBrainz Album Type': {
             'musicbrainz album type', 'musicbrainz_albumtype', 'musicbrainz albumtype',
+            'musicbrainz album types', 'musicbrainz_albumtypes', 'musicbrainz_album_types',
         },
         'ALBUMARTISTS': {'albumartists', 'album artists'},
         'ARTISTS': {'artists', 'artist names'},
@@ -11131,12 +12938,25 @@ def _write_mp3_tags_to_copy(source, target, updates):
                 for frame in list(tags.getall('TXXX')):
                     if compact_desc(getattr(frame, 'desc', '')) in wanted_descs:
                         tags.delall(frame.HashKey)
-                if value not in (None, ''):
-                    tags.add(TXXX(encoding=3, desc=descriptor, text=[str(value)]))
+                if value not in (None, '') and value != [] and value != ():
+                    values = (list(value) if isinstance(value, (list, tuple, set)) else [value])
+                    clean_values = [str(item) for item in values
+                                    if item is not None and str(item).strip()]
+                    # FFmpeg's ID3 reader publishes only the first string of a TXXX
+                    # frame. One joined free-text value keeps every contributor visible
+                    # to Navidrome while the standard TPE2 remains the album display.
+                    if descriptor == 'ALBUMARTISTS' and len(clean_values) > 1:
+                        clean_values = [ND_ARTIST_JOINER.join(clean_values)]
+                    if clean_values:
+                        tags.add(TXXX(encoding=3, desc=descriptor, text=clean_values))
                 continue
             tags.delall(frame_id)
-            if value not in (None, ''):
-                tags.add(classes[frame_id](encoding=3, text=[str(value)]))
+            if value not in (None, '') and value != [] and value != ():
+                values = (list(value) if isinstance(value, (list, tuple, set)) else [value])
+                clean_values = [str(item) for item in values
+                                if item is not None and str(item).strip()]
+                if clean_values:
+                    tags.add(classes[frame_id](encoding=3, text=clean_values))
             if frame_id == 'TPE2':
                 for frame in list(tags.getall('TXXX')):
                     desc = compact_desc(getattr(frame, 'desc', ''))
@@ -11149,8 +12969,73 @@ def _write_mp3_tags_to_copy(source, target, updates):
         raise
 
 
+def _write_vorbis_tags_to_copy(source, target, updates):
+    """Copy OGG/OGA/OPUS and update metadata comments without re-encoding audio."""
+    suffix = Path(source).suffix.lower()
+    try:
+        if suffix in {'.ogg', '.oga'}:
+            from mutagen.oggvorbis import OggVorbis as AudioClass
+        elif suffix == '.opus':
+            from mutagen.oggopus import OggOpus as AudioClass
+        else:
+            return False
+    except ImportError:
+        return False
+
+    aliases = {
+        'album': ('album', {'album'}),
+        'title': ('title', {'title'}),
+        'artist': ('artist', {'artist', 'artistname'}),
+        'artists': ('artists', {'artists', 'artistnames'}),
+        'albumartist': ('albumartist', {'albumartist', 'album_artist'}),
+        'album_artist': ('albumartist', {'albumartist', 'album_artist'}),
+        'albumartists': ('albumartists', {'albumartists', 'album_artists'}),
+        'date': ('date', {'date', 'year'}),
+        'originaldate': ('originaldate', {'originaldate', 'original_date'}),
+        'releasedate': ('releasedate', {'releasedate', 'release_date'}),
+        'musicbrainz_albumid': ('musicbrainz_albumid', {'musicbrainz_albumid', 'musicbrainz_album_id'}),
+        'musicbrainz_releasegroupid': ('musicbrainz_releasegroupid', {
+            'musicbrainz_releasegroupid', 'musicbrainz_release_group_id',
+            'musicbrainz_release_groupid'}),
+        'musicbrainz_albumtype': ('musicbrainz_albumtype', {
+            'musicbrainz_albumtype', 'musicbrainz_album_type', 'musicbrainz_albumtypes'}),
+    }
+    normalized_updates = {}
+    for key, value in (updates or {}).items():
+        compact = re.sub(r'[^a-z0-9]+', '', str(key).casefold())
+        match = next((entry for name, entry in aliases.items()
+                      if compact == re.sub(r'[^a-z0-9]+', '', name.casefold())), None)
+        if match is None:
+            return False
+        normalized_updates[match[0]] = (match[1], value)
+    if not normalized_updates:
+        return False
+
+    shutil.copy2(source, target)
+    audio = AudioClass(str(target))
+    if audio.tags is None:
+        audio.add_tags()
+    for canonical, (known_aliases, value) in normalized_updates.items():
+        wanted = {re.sub(r'[^a-z0-9]+', '', alias.casefold()) for alias in known_aliases}
+        for existing in list(audio.tags.keys()):
+            if re.sub(r'[^a-z0-9]+', '', str(existing).casefold()) in wanted:
+                try:
+                    del audio.tags[existing]
+                except KeyError:
+                    pass
+        if value is None or value == '' or value == [] or value == ():
+            continue
+        values = list(value) if isinstance(value, (list, tuple, set)) else [value]
+        clean_values = [str(item).strip() for item in values
+                        if item is not None and str(item).strip()]
+        if clean_values:
+            audio.tags[canonical] = clean_values
+    audio.save()
+    return True
+
+
 def _rewrite_nonflac(f, targets):
-    """Rewrite non-FLAC tags safely; use atom-level MP4 editing for M4A/MP4."""
+    """Rewrite non-FLAC tags safely without re-encoding metadata-only OGG/OPUS edits."""
     f = Path(f)
     tmp = _metadata_temp_path(f)
     backup = _metadata_backup_path(f)
@@ -11159,6 +13044,8 @@ def _rewrite_nonflac(f, targets):
         if suffix == '.mp3' and _write_mp3_tags_to_copy(f, tmp, targets):
             pass
         elif suffix in ('.m4a', '.mp4') and _write_mp4_tags_to_copy(f, tmp, targets):
+            pass
+        elif suffix in {'.ogg', '.oga', '.opus'} and _write_vorbis_tags_to_copy(f, tmp, targets):
             pass
         else:
             write_ffmpeg(f, targets, tmp)
@@ -11211,6 +13098,53 @@ def _rewrite_mp3_albumartist_id3(path, canonical):
     tags.add(TPE2(encoding=3, text=[str(canonical)]))
     tags.save(str(path), v2_version=4)
     invalidate_probe_cache([path])
+
+
+def _artist_album_group_dir(file_path, artist_root):
+    """Album directory for a file beneath an artist folder (including CD1/CD2 layouts)."""
+    file_path = Path(file_path)
+    artist_root = Path(artist_root)
+    try:
+        rel = file_path.relative_to(artist_root)
+    except ValueError:
+        return file_path.parent
+    if len(rel.parts) >= 3 and _DISC_DIR.match(rel.parts[-2]):
+        return file_path.parents[1]
+    return file_path.parent
+
+
+def _single_artist_credit_key(value):
+    """Return a key only for one unambiguous artist credit; never flatten collaborations."""
+    raw = str(value or '').strip()
+    if not raw or any(mark in raw for mark in (';', '•', '&')):
+        return ''
+    if re.search(r'\b(?:feat|ft|featuring|with|and)\b', raw, re.I):
+        return ''
+    # Commas can be part of an artist's legal/display name; treat them as ambiguous here.
+    if ',' in raw:
+        return ''
+    key = norm(raw)
+    return '' if key in _GENERIC_ARTIST_NAMES or key in {'unknown', 'n a', 'none'} else key
+
+
+def _confirmed_folder_artist_album_groups(artist_root, files):
+    """Return safe overrides only when every filename in an album confirms its folder artist.
+
+    Requiring at least two files and 100% matching trailing filename credits prevents a
+    compilation or a badly filed one-off track from being rewritten based on folder name alone.
+    """
+    artist_root = Path(artist_root)
+    groups = {}
+    for file_path in files:
+        album_dir = _artist_album_group_dir(file_path, artist_root)
+        groups.setdefault(album_dir, []).append(Path(file_path))
+    confirmed = {}
+    for album_dir, album_files in groups.items():
+        if len(album_files) < 2:
+            continue
+        if all(_filename_suffix_artist_matches(path, artist_root.name) for path in album_files):
+            confirmed[album_dir] = tuple(sorted(album_files, key=lambda x: str(x)))
+    return confirmed
 
 
 def run_unify_artists(dry_run=False, base=None, files_only=None):
@@ -11295,11 +13229,22 @@ def run_unify_artists(dry_run=False, base=None, files_only=None):
         prefetch_probe(files, 'artist_names')
         probes = {f: probe(f) for f in files}
         path_contexts = {f: _artist_context_from_path(f, base) for f in files}
+        confirmed_album_groups = (_confirmed_folder_artist_album_groups(art, files)
+                                  if wanted_files is None else {})
+        confirmed_folder_files = {f for group in confirmed_album_groups.values() for f in group}
+        # Folder + filename evidence can repair ALBUMARTIST, never track-level ARTIST.
+        # Even a uniform different ARTIST can be a real album of guest/collaborator tracks
+        # or a wrongly filed song; overwriting it creates false playlist matches and wrong covers.
+        for album_dir, group in confirmed_album_groups.items():
+            progress.clear()
+            print(f"[i] artista cartella confermato dai filename: {art.name} / {album_dir.name} "
+                  f"({len(group)} tracce); correggo solo ALBUMARTIST, preservo ARTIST/ARTISTS")
         candidate = {}
         values = []
         for f, t in probes.items():
             relevant = [t.get(k, '') for k in ('artist', 'albumartist', 'album_artist', 'artists', 'albumartists')]
-            if folder_is_asian or any(_has_nonlatin_name(v) for v in relevant):
+            if (folder_is_asian or f in confirmed_folder_files or
+                    any(_has_nonlatin_name(v) for v in relevant)):
                 candidate[f] = True
             elif any(value and _canonicalize_artist_value(
                     value, known_names=known_artist_names, context_names=path_contexts[f]) != value
@@ -11357,8 +13302,13 @@ def run_unify_artists(dry_run=False, base=None, files_only=None):
                     news.append(new_value)
                 news = _canonicalize_artist_tag_values(
                     news, known_names=known_artist_names, context_names=path_contexts[f])
+                if f in confirmed_folder_files and tag in {'ALBUMARTIST', 'ALBUMARTISTS'}:
+                    news = [art.name]
                 if news != olds:
                     changes[tag] = news
+            if (f in confirmed_folder_files and
+                    not any(key in {'ALBUMARTIST', 'ALBUMARTISTS'} for key, _value in raw_tags)):
+                changes['ALBUMARTIST'] = [art.name]
             if not changes:
                 continue
             if dry_run:
@@ -11392,14 +13342,21 @@ def run_unify_artists(dry_run=False, base=None, files_only=None):
             # ffprobe exposes MP3/M4A album artist inconsistently as album_artist or
             # albumartist. Read either spelling and write the canonical muxer-specific key.
             albumartist_old = t.get('albumartist') or t.get('album_artist') or ''
-            if albumartist_old:
+            if f in confirmed_folder_files:
+                # The full album's filenames all identify the enclosing artist folder.
+                # This is stronger evidence than a contradictory stale ALBUMARTIST tag.
+                if albumartist_old != art.name:
+                    changes[aa_key] = art.name
+                if not albumartist_old:
+                    changes[aa_key] = art.name
+            elif albumartist_old:
                 albumartist_new = _remap_artist_value(albumartist_old, variants, canon) if canon else albumartist_old
                 albumartist_new = _canonicalize_artist_value(
                     albumartist_new, known_names=known_artist_names, context_names=path_contexts[f])
                 if albumartist_new != albumartist_old:
                     changes[aa_key] = albumartist_new
-                if f.suffix.lower() == '.mp3' and t.get('albumartist'):
-                    changes['albumartist'] = ''  # elimina l'eventuale TXXX duplicato
+            if f.suffix.lower() == '.mp3' and t.get('albumartist') and aa_key in changes:
+                changes['albumartist'] = ''  # elimina l'eventuale TXXX duplicato
 
             # ffprobe espone anche i campi plurali; prima venivano normalizzati soltanto
             # per i FLAC. Sui MP3/Ogg potevano quindi sopravvivere ARTISTS/ALBUMARTISTS
@@ -11412,6 +13369,8 @@ def run_unify_artists(dry_run=False, base=None, files_only=None):
                 plural_values = _canonicalize_artist_tag_values(
                     [plural_input], known_names=known_artist_names, context_names=path_contexts[f])
                 plural_new = '; '.join(plural_values)
+                if f in confirmed_folder_files and plural_key == 'albumartists':
+                    plural_new = art.name
                 if plural_new and plural_new != plural_old:
                     changes[plural_key] = plural_new
             if not changes:
@@ -11434,8 +13393,10 @@ def run_unify_artists(dry_run=False, base=None, files_only=None):
             n_art += 1
             n_files += changed_this_folder
             progress.clear()
-            print(f'{tg}ARTIST-NAMES {art.name}: {changed_this_folder} file modificati'
-                  + (f' -> "{canon}"' if canon else ' (normalizzazione CJK globale)'))
+            detail = (f' -> "{canon}"' if canon else
+                      (' (artista confermato dai filename)' if confirmed_folder_files else
+                       ' (normalizzazione CJK globale)'))
+            print(f'{tg}ARTIST-NAMES {art.name}: {changed_this_folder} file modificati' + detail)
 
     progress.close(complete=True)
 
@@ -11649,34 +13610,190 @@ class MBUnavailable(OSError):
     """MusicBrainz non risponde da troppe richieste di fila: si salta il resto della run."""
 
 
-_MB_FAILS = [0]          # richieste di fila fallite per errore temporaneo (dopo i tentativi)
+_MB_FAILS = [0]          # chiamate _mb_json fallite consecutivamente
+_MB_REQUEST_TIMEOUT_OVERRIDE = [None]  # override temporaneo per le fasi che richiedono timeout maggiore
 _MB_FAIL_LIMIT = 5
+_MB_CIRCUIT_RETRY_AT = [0.0]  # half-open probe dopo backoff/circuit cooldown
+_MB_LAST_FAILURE = ['']
+_MB_CIRCUIT_COOLDOWN = 60.0
+_MB_EXHAUSTIVE_MODE = False  # metadata dates/types: no offline album budgets
+_MB_EXHAUSTIVE_STANDALONE = False  # standalone mode skips the separate MBID sanity maintenance
+_MB_EXHAUSTIVE_CONTINUE_PIPELINE = [False]  # --all pauses metadata only, then continues remaining phases
+_MB_EXHAUSTIVE_PAUSED = [False]
+_MB_EXHAUSTIVE_EMPTY_SEARCHES = set()
+_MB_EXHAUSTIVE_EMPTY_YEAR_GROUPS = set()
+_MB_EXHAUSTIVE_EMPTY_RELEASE_LINKS = set()
+_MB_EXHAUSTIVE_MAX_OUTAGE_SECONDS = [900.0]  # default 15 min; 0 = retry senza scadenza
+_MB_EXHAUSTIVE_OUTAGE_STARTED = [0.0]
+_MB_EXHAUSTIVE_FAILURES = [0]
+_MB_EXHAUSTIVE_LAST_STATUS_AT = [0.0]
+_MB_EXHAUSTIVE_CURRENT_ALBUM = ['']
+_MB_EXHAUSTIVE_CHECKPOINT_CALLBACK = [None]
+
+
+class MBExhaustivePause(SystemExit):
+    """Pausa ripristinabile della modalita' esaustiva dopo un outage prolungato."""
+    def __init__(self, message='MusicBrainz offline; checkpoint salvato'):
+        self.message = str(message)
+        super().__init__(75)
+
+
+def _mb_exhaustive_checkpoint_now(reason='checkpoint'):
+    """Flush all metadata caches and the active phase cursor before a safe pause."""
+    callback = _MB_EXHAUSTIVE_CHECKPOINT_CALLBACK[0]
+    if callback is None:
+        return False
+    try:
+        callback()
+        print(f'[metadata-exhaustive] checkpoint salvato ({reason})',
+              file=sys.stderr, flush=True)
+        return True
+    except Exception as exc:
+        print(f'[metadata-exhaustive][warn] checkpoint non completato ({reason}): {exc}',
+              file=sys.stderr, flush=True)
+        return False
+
+
+def _mb_exhaustive_wait_until(retry_at, reason, reset_circuit=True):
+    """Wait with a 60s heartbeat; pause cleanly after the configured continuous outage."""
+    now = time.monotonic()
+    if not _MB_EXHAUSTIVE_OUTAGE_STARTED[0]:
+        _MB_EXHAUSTIVE_OUTAGE_STARTED[0] = now
+    retry_at = max(float(retry_at or 0.0), now)
+    while True:
+        now = time.monotonic()
+        elapsed = max(0.0, now - _MB_EXHAUSTIVE_OUTAGE_STARTED[0])
+        max_outage = max(0.0, float(_MB_EXHAUSTIVE_MAX_OUTAGE_SECONDS[0] or 0.0))
+        active = _MB_EXHAUSTIVE_CURRENT_ALBUM[0] or '(album non ancora identificato)'
+        if max_outage and elapsed >= max_outage:
+            minutes = max_outage / 60.0
+            resume_command = '--all' if _MB_EXHAUSTIVE_CONTINUE_PIPELINE[0] else '--metadata-exhaustive'
+            print(f'[metadata-exhaustive][PAUSA] MusicBrainz non disponibile da '
+                  f'{int(elapsed // 60)} min; album in corso: {active}. '
+                  f'Riprendi rilanciando {resume_command} (limite configurato: {minutes:g} min).',
+                  file=sys.stderr, flush=True)
+            global _RUN_INTERRUPTED
+            if not _MB_EXHAUSTIVE_CONTINUE_PIPELINE[0]:
+                _RUN_INTERRUPTED = True
+            saved = _mb_exhaustive_checkpoint_now('pausa automatica per outage MusicBrainz')
+            if not saved:
+                print('[metadata-exhaustive][warn] checkpoint non disponibile (ad esempio in dry-run); '
+                      'l’album in corso potrebbe essere ripetuto al prossimo avvio.',
+                      file=sys.stderr, flush=True)
+            _MB_EXHAUSTIVE_PAUSED[0] = True
+            raise MBExhaustivePause()
+
+        remaining = retry_at - now
+        since_status = now - _MB_EXHAUSTIVE_LAST_STATUS_AT[0]
+        if _MB_EXHAUSTIVE_LAST_STATUS_AT[0] == 0.0 or since_status >= 60.0:
+            wait_text = f'{max(1, int(remaining + 0.999))}s' if remaining > 0 else 'ora'
+            outage_text = f'{int(elapsed // 60)}m {int(elapsed % 60):02d}s'
+            limit_text = f'/{int(max_outage // 60)}m' if max_outage else '/senza limite'
+            print(f'[metadata-exhaustive] MusicBrainz non disponibile ({reason}); '
+                  f'outage {outage_text}{limit_text}; album: {active}; '
+                  f'prossimo tentativo tra {wait_text}',
+                  file=sys.stderr, flush=True)
+            _MB_EXHAUSTIVE_LAST_STATUS_AT[0] = now
+
+        if remaining <= 0:
+            break
+        sleep_for = min(remaining, 60.0)
+        if max_outage:
+            sleep_for = min(sleep_for, max(0.1, max_outage - elapsed))
+        if _MB_EXHAUSTIVE_LAST_STATUS_AT[0]:
+            until_heartbeat = max(0.1, 60.0 - (time.monotonic() - _MB_EXHAUSTIVE_LAST_STATUS_AT[0]))
+            sleep_for = min(sleep_for, until_heartbeat)
+        time.sleep(max(0.1, sleep_for))
+    if reset_circuit:
+        _MB_FAILS[0] = 0
+        _MB_CIRCUIT_RETRY_AT[0] = 0.0
+
+
+def _mb_circuit_open():
+    """True only while the shared MusicBrainz cooldown is still active.
+
+    A failure count alone is not enough: the v0.153 implementation left the counter at
+    its threshold for the rest of the process, so later phases skipped all lookups even
+    after the cooldown had elapsed. This helper lets date/type phases perform a half-open
+    probe again as soon as both local and server-directed backoffs expire.
+    """
+    if _MB_FAILS[0] < _MB_FAIL_LIMIT:
+        return False
+    retry_at = max(float(_MB_CIRCUIT_RETRY_AT[0] or 0.0),
+                   float(_MB_BACKOFF_UNTIL[0] or 0.0))
+    return time.monotonic() < retry_at
 
 
 def _mb_json(path, retries=3):
-    """GET MusicBrainz usando il rate limiter condiviso con tutti gli altri moduli."""
-    if _MB_FAILS[0] >= _MB_FAIL_LIMIT:
-        raise MBUnavailable('MusicBrainz non raggiungibile: richieste sospese fino alla prossima run')
+    """GET MusicBrainz rate-limited; exhaustive mode backs off and pauses after a long outage."""
+    timeout = int(_MB_REQUEST_TIMEOUT_OVERRIDE[0] or 30)
     url = str(MB_BASE or 'https://musicbrainz.org/ws/2/').rstrip('/') + '/' + path.lstrip('/')
     separator = '&' if '?' in url else '?'
     req = urllib.request.Request(url + separator + 'fmt=json', headers=MB_USER_AGENT)
-    for attempt in range(max(1, int(retries))):
-        try:
-            payload = _musicbrainz_request_bytes(req, timeout=30, max_bytes=8_000_000)
-            data = json.loads(payload.decode('utf-8', errors='replace'))
-            _MB_FAILS[0] = 0
-            return data
-        except Exception as exc:
-            if not _mb_transient(exc):
-                raise
-            if attempt + 1 >= max(1, int(retries)):
+    while True:
+        if _mb_circuit_open():
+            retry_at = max(float(_MB_CIRCUIT_RETRY_AT[0] or 0.0),
+                           float(_MB_BACKOFF_UNTIL[0] or 0.0))
+            if not _MB_EXHAUSTIVE_MODE:
+                remaining = max(1, int(retry_at - time.monotonic()))
+                detail = f": {_MB_LAST_FAILURE[0]}" if _MB_LAST_FAILURE[0] else ''
+                raise MBUnavailable(f'MusicBrainz circuit open; nuovo tentativo tra {remaining}s{detail}')
+            _mb_exhaustive_wait_until(retry_at, _MB_LAST_FAILURE[0] or 'circuit breaker')
+
+        last_exc = None
+        for attempt in range(max(1, int(retries))):
+            try:
+                payload = _musicbrainz_request_bytes(req, timeout=timeout, max_bytes=8_000_000)
+                data = json.loads(payload.decode('utf-8', errors='replace'))
+                _MB_FAILS[0] = 0
+                _MB_CIRCUIT_RETRY_AT[0] = 0.0
+                _MB_LAST_FAILURE[0] = ''
+                _MB_EXHAUSTIVE_OUTAGE_STARTED[0] = 0.0
+                _MB_EXHAUSTIVE_FAILURES[0] = 0
+                _MB_EXHAUSTIVE_LAST_STATUS_AT[0] = 0.0
+                return data
+            except Exception as exc:
+                if not _mb_transient(exc):
+                    raise
+                last_exc = exc
+                if attempt + 1 < max(1, int(retries)):
+                    continue
                 _MB_FAILS[0] += 1
+                _MB_LAST_FAILURE[0] = str(exc)[:240]
+                if _MB_EXHAUSTIVE_MODE:
+                    now = time.monotonic()
+                    if not _MB_EXHAUSTIVE_OUTAGE_STARTED[0]:
+                        _MB_EXHAUSTIVE_OUTAGE_STARTED[0] = now
+                        _MB_EXHAUSTIVE_FAILURES[0] = 0
+                        _MB_EXHAUSTIVE_LAST_STATUS_AT[0] = 0.0
+                    _MB_EXHAUSTIVE_FAILURES[0] += 1
                 if _MB_FAILS[0] >= _MB_FAIL_LIMIT:
-                    print(f'[warn] MusicBrainz non risponde da {_MB_FAIL_LIMIT} richieste: '
-                          'salto le altre per questa run (gli album saltati si riprovano alla prossima)',
-                          file=sys.stderr, flush=True)
-                raise
-            # Il backoff globale viene applicato dal limiter prima del tentativo seguente.
+                    _MB_CIRCUIT_RETRY_AT[0] = max(
+                        float(_MB_BACKOFF_UNTIL[0] or 0.0),
+                        time.monotonic() + _MB_CIRCUIT_COOLDOWN)
+                    if not _MB_EXHAUSTIVE_MODE:
+                        print(f'[warn] MusicBrainz circuit open dopo {_MB_FAIL_LIMIT} chiamate: '
+                              f'{_MB_LAST_FAILURE[0]}; retry tra '
+                              f'{max(1, int(_MB_CIRCUIT_RETRY_AT[0] - time.monotonic()))}s',
+                              file=sys.stderr, flush=True)
+                if not _MB_EXHAUSTIVE_MODE:
+                    raise
+
+        # We reach this point only after a transient batch failed in exhaustive mode.
+        if _MB_EXHAUSTIVE_MODE:
+            # Network/DNS failures do not set Retry-After in the shared HTTP layer.
+            # Apply our own exponential backoff to those as well, capped at five minutes.
+            exponent = min(max(0, _MB_EXHAUSTIVE_FAILURES[0] - 1), 5)
+            fallback_delay = min(300.0, 15.0 * (2 ** exponent))
+        else:
+            fallback_delay = _MB_MIN_INTERVAL
+        retry_at = max(float(_MB_BACKOFF_UNTIL[0] or 0.0),
+                       float(_MB_CIRCUIT_RETRY_AT[0] or 0.0),
+                       time.monotonic() + fallback_delay)
+        if _mb_circuit_open():
+            _mb_exhaustive_wait_until(retry_at, str(last_exc or 'errore temporaneo'))
+        else:
+            _mb_exhaustive_wait_until(retry_at, str(last_exc or 'errore temporaneo'), reset_circuit=False)
 
 
 def _mb_cache_purge_negatives(cache, tcache):
@@ -11730,6 +13847,16 @@ def _mb_year(rgid, mbid, cache):
                 return None
         else:
             rgid = cache.get(cache_key) or ''
+        if not rgid and _MB_EXHAUSTIVE_MODE and cache_key not in _MB_EXHAUSTIVE_EMPTY_RELEASE_LINKS:
+            try:
+                d = _mb_json(f'release/{mbid}?inc=release-groups')
+                rgid = (d.get('release-group') or {}).get('id') or ''
+                cache[cache_key] = rgid or None
+                if not rgid:
+                    _MB_EXHAUSTIVE_EMPTY_RELEASE_LINKS.add(cache_key)
+            except Exception as exc:
+                if not _mb_transient(exc):
+                    print(f'    [warn] MB release {mbid}: {exc}', file=sys.stderr)
         if not rgid:
             return cache.get(f'__release_direct_year_v2__:{mbid}')
     if rgid:
@@ -11797,50 +13924,105 @@ def _mb_date_cache_fresh(entry, days):
         return False
 
 
-def _mb_exact_album_group(artist, album_title, cache):
-    """Resolve an exact MusicBrainz release-group by title and artist credit.
+def _mb_album_title_key(value):
+    """MusicBrainz title key that preserves meaningful digits (e.g. Alive 2007).
 
-    Search score is the primary ranking signal. The group first-release-date is only a
-    deterministic tie-breaker: it can describe an unofficial pre-release/CD-R and must
-    never outrank a stronger exact title+artist result.
+    Folder years are ignored only when explicitly wrapped as a trailing `(1999)` or
+    `[1999]`. Edition/gloss annotations already bracketed in the title are handled by
+    `_album_identity_text`. Unlike `album_base`, this deliberately does NOT strip bare
+    years or numbers from the title body.
+    """
+    raw = unicodedata.normalize('NFKC', str(value or '')).strip()
+    if not raw:
+        return ''
+    raw = re.sub(r'\s*[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]\s*$', '', raw)
+    try:
+        raw = _album_identity_text(raw)
+    except Exception:
+        pass
+    return _trk_key(raw)
+
+
+def _mb_album_title_equivalent(left, right):
+    """Conservative title identity; never erase meaningful numerals such as `2007`."""
+    left_key = _mb_album_title_key(left)
+    right_key = _mb_album_title_key(right)
+    return bool(left_key and right_key and left_key == right_key)
+
+
+def _metadata_album_title(album_root, tags, is_disc_dir=False):
+    """Resolve album title conservatively; a conflicting track ALBUM yields to folder name."""
+    root = Path(album_root)
+    folder_title = root.parent.name if is_disc_dir else root.name
+    folder_title = re.sub(r'\s*[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]\s*$', '', folder_title).strip()
+    tag_titles = [str(tag.get('album') or '').strip() for tag in tags
+                  if str(tag.get('album') or '').strip()]
+    tag_title = Counter(tag_titles).most_common(1)[0][0] if tag_titles else ''
+    if folder_title and tag_title and not _album_folder_title_matches_tagged_title(folder_title, tag_title, folder_artist=root.parent.name):
+        return folder_title, tag_title
+    return (tag_title or folder_title), ''
+
+
+def _mb_exact_album_group(artist, album_title, cache):
+    """Resolve an exact release-group, allowing conservative edition suffix normalization.
+
+    The search still requires a matching artist credit and an equivalent base album title;
+    it never selects a result on title alone. The v3 key avoids reusing older strict-search
+    negative cache entries which incorrectly rejected tagged Deluxe/Remaster editions.
     """
     artist = str(artist or '').strip()
     album_title = str(album_title or '').strip()
     if not artist or not album_title:
         return None, None
     cache_root = cache.setdefault('__album_identity_search__', {})
-    cache_key = f'v2|{_trk_key(artist)}|{_trk_key(album_title)}'
+    cache_key = f'v4|{_trk_key(artist)}|{_trk_key(album_title)}'
     cached = cache_root.get(cache_key)
-    if _mb_date_cache_fresh(cached, 30):
-        return (cached.get('id') or None, cached.get('year') or None)
-    if _mb_date_cache_fresh(cached, 3) and not cached.get('id'):
+    if _MB_EXHAUSTIVE_MODE and cache_key in _MB_EXHAUSTIVE_EMPTY_SEARCHES:
         return None, None
-    query = f'artist:"{_lucene(artist)}" AND releasegroup:"{_lucene(album_title)}"'
-    params = urllib.parse.urlencode({'query': query, 'limit': '50', 'inc': 'artist-credits'})
+    if _mb_date_cache_fresh(cached, 30) and cached.get('id'):
+        return (cached.get('id') or None, cached.get('year') or None)
+    if _mb_date_cache_fresh(cached, 3) and not cached.get('id') and not _MB_EXHAUSTIVE_MODE:
+        return None, None
+
+    query_titles = [album_title]
     try:
-        data = _mb_json('release-group/?' + params)
-    except Exception as exc:
-        if not _mb_transient(exc):
-            print(f'[date_heal] ricerca MusicBrainz album non riuscita per {artist} - {album_title}: {exc}',
-                  file=sys.stderr)
-        return None, None  # transient errors and malformed lookups are never negative-cached
-    wanted_title = _trk_key(album_title)
+        base_title = album_base(album_title)
+        if base_title and _trk_key(base_title) != _trk_key(album_title):
+            query_titles.append(base_title)
+    except Exception:
+        pass
+
     candidates = []
-    for group in data.get('release-groups') or []:
-        if not isinstance(group, dict) or not group.get('id'):
-            continue
-        if _trk_key(group.get('title') or '') != wanted_title:
-            continue
-        if not _mb_date_artist_credit_matches(group.get('artist-credit'), artist):
-            continue
-        date = str(group.get('first-release-date') or '')
-        year_match = re.match(r'^(19|20)\d{2}', date)
-        score = int(group.get('score') or 0)
-        candidates.append((-score, int(year_match.group(0)) if year_match else 9999,
-                           str(group['id']), group))
+    for search_title in query_titles:
+        query = f'artist:"{_lucene(artist)}" AND releasegroup:"{_lucene(search_title)}"'
+        params = urllib.parse.urlencode({'query': query, 'limit': '50', 'inc': 'artist-credits'})
+        try:
+            data = _mb_json('release-group/?' + params)
+        except Exception as exc:
+            if not _mb_transient(exc):
+                print(f'[date_heal] ricerca MusicBrainz album non riuscita per {artist} - {album_title}: {exc}',
+                      file=sys.stderr)
+            return None, None  # transient errors are never negative-cached
+        for group in data.get('release-groups') or []:
+            if not isinstance(group, dict) or not group.get('id'):
+                continue
+            if not _mb_album_title_equivalent(group.get('title') or '', album_title):
+                continue
+            if not _mb_date_artist_credit_matches(group.get('artist-credit'), artist):
+                continue
+            date = str(group.get('first-release-date') or '')
+            year_match = re.match(r'^(19|20)\d{2}', date)
+            score = int(group.get('score') or 0)
+            candidates.append((-score, int(year_match.group(0)) if year_match else 9999,
+                               str(group['id']), group))
+        if candidates:
+            break
+
     if not candidates:
         cache_root[cache_key] = {'id': '', 'year': '',
                                  'checked_at': datetime.now(timezone.utc).isoformat()}
+        if _MB_EXHAUSTIVE_MODE:
+            _MB_EXHAUSTIVE_EMPTY_SEARCHES.add(cache_key)
         return None, None
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
     _neg_score, year, group_id, _group = candidates[0]
@@ -11851,18 +14033,15 @@ def _mb_exact_album_group(artist, album_title, cache):
               'secondary_types': _group.get('secondary-types') or [],
               'checked_at': datetime.now(timezone.utc).isoformat()}
     cache_root[cache_key] = record
-    # Search results already include title, artist-credit and release-group types;
-    # reuse them instead of issuing a second lookup for type metadata.
     cache.setdefault('__release_group_type_metadata__', {})[group_id] = {
         'title': record['title'], 'artist_credit': record['artist_credit'],
         'primary_type': record['primary_type'],
         'secondary_types': record['secondary_types'],
-        'source': 'search',
-        'checked_at': record['checked_at'],
+        'source': 'search', 'checked_at': record['checked_at'],
     }
     return group_id, record['year'] or None
 
-_MB_ALBUM_TYPE_CACHE_DAYS = 180
+
 
 
 def _mb_group_type_value(value):
@@ -11872,22 +14051,36 @@ def _mb_group_type_value(value):
     return str(value or '').strip()
 
 
+_ALBUM_TYPE_ALIASES = {
+    'compilation': 'collection', 'compile': 'collection', 'collection': 'collection',
+    'mixtape/street': 'mixtape', 'mixtape': 'mixtape',
+    'dj-mix': 'dj-mix', 'dj mix': 'dj-mix',
+    'spoken word': 'spokenword', 'spokenword': 'spokenword',
+    'audio drama': 'audio-drama', 'audiodrama': 'audio-drama',
+    'field recording': 'field-recording', 'fieldrecording': 'field-recording',
+}
+_ALBUM_TYPE_VALID = {
+    'album', 'single', 'ep', 'broadcast', 'other', 'collection', 'soundtrack', 'live', 'remix', 'mixtape',
+    'dj-mix', 'spokenword', 'interview', 'audiobook', 'audio-drama',
+    'demo', 'field-recording', 'broadcast',
+}
+
+
 def _album_type_token(value):
-    """Normalize one MusicBrainz release-group type to the tag spelling we store."""
+    """Normalize a known MusicBrainz type; reject arbitrary/corrupt tag fragments."""
     raw = _mb_group_type_value(value)
     if not raw:
         return ''
     key = re.sub(r'\s+', ' ', raw.strip()).casefold()
-    aliases = {
-        'compilation': 'collection', 'collection': 'collection',
-        'mixtape/street': 'mixtape', 'mixtape': 'mixtape',
-        'dj-mix': 'dj-mix', 'dj mix': 'dj-mix',
-        'spoken word': 'spokenword',
-    }
-    if key in aliases:
-        return aliases[key]
-    # Stable lowercase MusicBrainz label; retain meaningful punctuation/slashes.
-    return key
+    token = _ALBUM_TYPE_ALIASES.get(key, key)
+    return token if token in _ALBUM_TYPE_VALID else ''
+
+
+def _album_type_tags_need_repair(values):
+    """Whether existing per-track tags are missing, invalid, aliased or inconsistent."""
+    values = list(values or ())
+    selected = _select_album_type(values)
+    return (not selected or any(str(value or '').strip() != selected for value in values))
 
 
 def _album_type_priority(value):
@@ -11909,6 +14102,8 @@ def _album_type_priority(value):
 def _select_album_type(values, secondary_first=False):
     """Return at most one type; secondary/other tags outrank Single, EP and Album."""
     candidates = []
+    if isinstance(values, (str, bytes)):
+        values = [values.decode('utf-8', 'replace') if isinstance(values, bytes) else values]
     for index, value in enumerate(values or ()):
         # ffprobe joins repeated TXXX/Vorbis values with semicolons; accept commas too.
         parts = re.split(r'\s*[;,]\s*', str(value or '').strip())
@@ -11927,147 +14122,435 @@ def _select_album_type(values, secondary_first=False):
     ))[0]
 
 
-def _musicbrainz_album_type_from_group(group):
-    primary = _mb_group_type_value(group.get('primary-type') or group.get('primary_type'))
-    secondary_raw = group.get('secondary-types') or group.get('secondary_types') or []
-    if isinstance(secondary_raw, (str, dict)):
-        secondary_raw = [secondary_raw]
-    secondary = [_mb_group_type_value(item) for item in secondary_raw]
-    secondary = [item for item in secondary if item]
-    # Collection is the tag vocabulary requested in issue #26 for MB's Compilation.
-    return _select_album_type(([primary] if primary else []) + secondary,
-                              secondary_first=True)
+
+def _album_type_metadata_value(primary_type, secondary_types):
+    """Choose one canonical MusicBrainz type, applying the library's configured priority."""
+    values = [_mb_group_type_value(primary_type)]
+    if isinstance(secondary_types, (str, bytes)):
+        secondary_types = [secondary_types]
+    values.extend(_mb_group_type_value(value) for value in (secondary_types or []))
+    return _select_album_type(values, secondary_first=True)
 
 
-def _mb_group_type_details(group_id, artist, album_title, cache):
-    """Fetch/cache a release-group's primary+secondary type after exact identity checks."""
-    if not group_id:
-        return None
-    store = cache.setdefault('__release_group_type_metadata__', {})
-    entry = store.get(str(group_id))
-    needs_detail_refresh = bool(
-        isinstance(entry, dict) and entry.get('source') == 'search'
-        and not entry.get('primary_type') and not entry.get('secondary_types')
+def _album_type_cache_key(artist, album_title):
+    return f'v1|{_trk_key(artist)}|{_trk_key(album_title)}'
+
+
+def _album_type_group_identity_matches(record, artist, album_title):
+    """Require both title and release-group artist credit before trusting cached/API types."""
+    if not isinstance(record, dict):
+        return False
+    title = str(record.get('title') or '').strip()
+    if not title or not _mb_album_title_equivalent(title, album_title):
+        return False
+    credit = record.get('artist_credit') or record.get('artist-credit') or []
+    return bool(credit and _mb_date_artist_credit_matches(credit, artist))
+
+
+def _album_type_from_musicbrainz(artist, album_title, tags, cache):
+    """Resolve release-group types from a verified MBID/cache or exact title+album-artist search."""
+    metadata_cache = cache.setdefault('__release_group_type_metadata__', {})
+    now_iso = datetime.now(timezone.utc).isoformat()
+    group_ids = []
+    release_ids = []
+    uuid_pattern = re.compile(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
     )
-    if needs_detail_refresh or not _mb_date_cache_fresh(entry, _MB_ALBUM_TYPE_CACHE_DAYS):
-        try:
-            data = _mb_json(f'release-group/{group_id}?inc=artist-credits')
-        except Exception as exc:
-            if not _mb_transient(exc):
-                print(f'[album_type_sync] MusicBrainz release-group {group_id}: {exc}',
-                      file=sys.stderr)
-            return None
-        entry = {
-            'title': str(data.get('title') or ''),
-            'artist_credit': data.get('artist-credit') or [],
-            'primary_type': data.get('primary-type') or '',
-            'secondary_types': data.get('secondary-types') or [],
-            'source': 'lookup',
+    for tag in tags:
+        rgid = str(tag.get('musicbrainz_releasegroupid') or
+                   tag.get('musicbrainz_release_group_id') or '').strip()
+        release_id = str(tag.get('musicbrainz_albumid') or '').strip()
+        if uuid_pattern.fullmatch(rgid) and rgid.casefold() not in {
+                value.casefold() for value in group_ids}:
+            group_ids.append(rgid)
+        if uuid_pattern.fullmatch(release_id) and release_id.casefold() not in {
+                value.casefold() for value in release_ids}:
+            release_ids.append(release_id)
+
+    def use_record(record, group_id='', source='cache'):
+        if not _album_type_group_identity_matches(record, artist, album_title):
+            return ''
+        selected = _album_type_metadata_value(
+            record.get('primary_type') or record.get('primary-type'),
+            record.get('secondary_types') or record.get('secondary-types') or [],
+        )
+        if selected and group_id:
+            metadata_cache[group_id] = {
+                'title': record.get('title') or '',
+                'artist_credit': record.get('artist_credit') or record.get('artist-credit') or [],
+                'primary_type': record.get('primary_type') or record.get('primary-type') or '',
+                'secondary_types': record.get('secondary_types') or record.get('secondary-types') or [],
+                'source': source,
+                'checked_at': record.get('checked_at') or now_iso,
+            }
+        return selected
+
+    # Use only reasonably fresh cache data, and validate it against this album identity.
+    for group_id in group_ids:
+        record = metadata_cache.get(group_id) or {}
+        if _mb_date_cache_fresh(record, 180):
+            selected = use_record(record, group_id, record.get('source') or 'cache')
+            if selected:
+                return selected, 'musicbrainz-cache', False
+
+    # Read a positive cached exact search even when the previous date-heal pass paused.
+    identity_key = f'v4|{_trk_key(artist)}|{_trk_key(album_title)}'
+    identity_record = (cache.get('__album_identity_search__') or {}).get(identity_key) or {}
+    cached_group_id = str(identity_record.get('id') or '').strip()
+    if cached_group_id and _mb_date_cache_fresh(identity_record, 180):
+        selected = use_record(identity_record, cached_group_id, 'exact-search-cache')
+        if selected:
+            return selected, 'musicbrainz-cache', False
+        cached_meta = metadata_cache.get(cached_group_id) or {}
+        if _mb_date_cache_fresh(cached_meta, 180):
+            selected = use_record(cached_meta, cached_group_id, 'exact-search-cache')
+            if selected:
+                return selected, 'musicbrainz-cache', False
+
+    if _mb_circuit_open():
+        return '', 'musicbrainz-offline', True
+
+    global _MB_EXHAUSTIVE_MODE
+    previous_exhaustive_mode = _MB_EXHAUSTIVE_MODE
+    _MB_EXHAUSTIVE_MODE = False
+    try:
+        # A tagged release-group ID is the strongest identifier; validate before using its type.
+        for group_id in group_ids:
+            if _mb_circuit_open():
+                return '', 'musicbrainz-offline', True
+            try:
+                payload = _mb_json(f'release-group/{group_id}?inc=artist-credits')
+            except Exception:
+                return '', 'musicbrainz-error', True
+            record = {
+                'title': payload.get('title') or '',
+                'artist_credit': payload.get('artist-credit') or [],
+                'primary_type': payload.get('primary-type') or '',
+                'secondary_types': payload.get('secondary-types') or [],
+                'source': 'release-group-mbid',
+                'checked_at': now_iso,
+            }
+            selected = use_record(record, group_id, 'release-group-mbid')
+            if selected:
+                return selected, 'musicbrainz-mbid', False
+
+        # A release MBID can expose its parent release-group without a text search.
+        for release_id in release_ids:
+            if _mb_circuit_open():
+                return '', 'musicbrainz-offline', True
+            try:
+                release_payload = _mb_json(
+                    f'release/{release_id}?inc=artist-credits%2Brelease-groups'
+                )
+            except Exception:
+                return '', 'musicbrainz-error', True
+            group = release_payload.get('release-group') or {}
+            group_id = str(group.get('id') or '').strip()
+            if group_id and uuid_pattern.fullmatch(group_id):
+                # Search results and release lookups both return the release-group identity.
+                record = {
+                    'title': group.get('title') or release_payload.get('title') or '',
+                    'artist_credit': group.get('artist-credit') or
+                                     release_payload.get('artist-credit') or [],
+                    'primary_type': group.get('primary-type') or '',
+                    'secondary_types': group.get('secondary-types') or [],
+                    'source': 'release-mbid',
+                    'checked_at': now_iso,
+                }
+                # If release-group credit is absent, use the release credit only after title check.
+                selected = use_record(record, group_id, 'release-mbid')
+                if selected:
+                    return selected, 'musicbrainz-release-mbid', False
+                if _mb_circuit_open():
+                    return '', 'musicbrainz-offline', True
+                try:
+                    group_payload = _mb_json(
+                        f'release-group/{group_id}?inc=artist-credits'
+                    )
+                except Exception:
+                    return '', 'musicbrainz-error', True
+                record = {
+                    'title': group_payload.get('title') or '',
+                    'artist_credit': group_payload.get('artist-credit') or [],
+                    'primary_type': group_payload.get('primary-type') or '',
+                    'secondary_types': group_payload.get('secondary-types') or [],
+                    'source': 'release-mbid-validated',
+                    'checked_at': now_iso,
+                }
+                selected = use_record(record, group_id, 'release-mbid-validated')
+                if selected:
+                    return selected, 'musicbrainz-release-mbid', False
+
+        if _mb_circuit_open():
+            return '', 'musicbrainz-offline', True
+        group_id, _year = _mb_exact_album_group(artist, album_title, cache)
+        if group_id:
+            record = metadata_cache.get(group_id) or {}
+            if not record:
+                record = (cache.get('__album_identity_search__') or {}).get(identity_key) or {}
+            selected = use_record(record, group_id, 'exact-artist-title-search')
+            if selected:
+                return selected, 'musicbrainz-exact-search', False
+            if _mb_circuit_open():
+                return '', 'musicbrainz-offline', True
+        return '', 'musicbrainz-no-match', False
+    finally:
+        _MB_EXHAUSTIVE_MODE = previous_exhaustive_mode
+
+
+def _album_type_deezer_lookup(artist, album_title, timeout):
+    """Return one exact Deezer album type; never infer type from track count."""
+    if _artwork_provider_disabled('deezer'):
+        return '', False, 'cooldown'
+    params = urllib.parse.urlencode({'q': f'{artist} {album_title}', 'limit': 25})
+    try:
+        data = _artwork_json('https://api.deezer.com/search/album?' + params,
+                             timeout, max_bytes=2_000_000)
+    except Exception as exc:
+        print(f'[album_type][Deezer] lookup non riuscito per {artist} — {album_title}: {exc}',
+              file=sys.stderr)
+        return '', False, 'network'
+    if data.get('error'):
+        return '', False, 'api-error'
+    candidates = []
+    for item in data.get('data') or []:
+        result_artist = str((item.get('artist') or {}).get('name') or '')
+        result_title = str(item.get('title') or '')
+        score = _artwork_score(artist, album_title, result_artist, result_title)
+        token = _album_type_token(item.get('record_type') or '')
+        if score is not None and score >= 0.96 and token:
+            candidates.append((float(score), token))
+    if not candidates:
+        return '', True, 'not-found'
+    best_score = max(score for score, _token in candidates)
+    best_types = {token for score, token in candidates if score >= best_score - 0.01}
+    if len(best_types) != 1:
+        return '', True, 'ambiguous'
+    return next(iter(best_types)), True, 'matched'
+
+
+def _album_type_theaudiodb_lookup(artist, album_title, timeout):
+    """Return one exact TheAudioDB release format using its public test key."""
+    global _THEAUDIODB_LAST_REQUEST
+    if _artwork_provider_disabled('theaudiodb'):
+        return '', False, 'cooldown'
+    wait = 2.1 - (time.monotonic() - _THEAUDIODB_LAST_REQUEST)
+    if wait > 0:
+        time.sleep(wait)
+    _THEAUDIODB_LAST_REQUEST = time.monotonic()
+    params = urllib.parse.urlencode({'s': artist, 'a': album_title})
+    url = 'https://www.theaudiodb.com/api/v1/json/123/searchalbum.php?' + params
+    try:
+        data = _artwork_json(url, timeout, max_bytes=2_000_000)
+    except Exception as exc:
+        print(f'[album_type][TheAudioDB] lookup non riuscito per {artist} — {album_title}: {exc}',
+              file=sys.stderr)
+        return '', False, 'network'
+    candidates = []
+    for item in data.get('album') or []:
+        result_artist = str(item.get('strArtist') or '')
+        result_title = str(item.get('strAlbum') or '')
+        score = _artwork_score(artist, album_title, result_artist, result_title)
+        token = _album_type_token(item.get('strReleaseFormat') or '')
+        if score is not None and score >= 0.96 and token:
+            candidates.append((float(score), token))
+    if not candidates:
+        return '', True, 'not-found'
+    best_score = max(score for score, _token in candidates)
+    best_types = {token for score, token in candidates if score >= best_score - 0.01}
+    if len(best_types) != 1:
+        return '', True, 'ambiguous'
+    return next(iter(best_types)), True, 'matched'
+
+
+def _album_type_catalogue_consensus(artist, album_title, timeout=15):
+    """Use keyless Deezer + TheAudioDB only if both return the same exact album type."""
+    deezer_type, deezer_ok, deezer_status = _album_type_deezer_lookup(
+        artist, album_title, timeout)
+    audiodb_type, audiodb_ok, audiodb_status = _album_type_theaudiodb_lookup(
+        artist, album_title, timeout)
+    if not (deezer_ok and audiodb_ok):
+        return '', 'deferred', f'Deezer={deezer_status}, TheAudioDB={audiodb_status}'
+    if deezer_type and audiodb_type and deezer_type == audiodb_type:
+        return deezer_type, 'matched', 'Deezer+TheAudioDB'
+    if deezer_type and audiodb_type and deezer_type != audiodb_type:
+        return '', 'ambiguous', f'Deezer={deezer_type}, TheAudioDB={audiodb_type}'
+    if deezer_status == 'ambiguous' or audiodb_status == 'ambiguous':
+        return '', 'ambiguous', f'Deezer={deezer_status}, TheAudioDB={audiodb_status}'
+    return '', 'not-found', f'Deezer={deezer_status}, TheAudioDB={audiodb_status}'
+
+
+def _resolve_missing_album_type(artist, album_title, tags, cache, dry_run=False):
+    """Resolve a missing type from verified MB metadata, then free two-catalogue consensus."""
+    cache_root = cache.setdefault('__album_type_provider_cache_v1__', {})
+    key = _album_type_cache_key(artist, album_title)
+
+    # MusicBrainz release-group data is richer (primary + secondary types), so prefer it.
+    mb_type, mb_source, mb_deferred = _album_type_from_musicbrainz(
+        artist, album_title, tags, cache)
+    if mb_type:
+        return mb_type, mb_source, False, 'musicbrainz'
+
+    cached = cache_root.get(key) or {}
+    if _mb_date_cache_fresh(cached, 180) and cached.get('type'):
+        cached_type = _album_type_token(cached.get('type'))
+        if cached_type:
+            return cached_type, cached.get('source') or 'catalogue-cache', False, 'catalogue-cache'
+    if _mb_date_cache_fresh(cached, 14) and cached.get('status') in ('not-found', 'ambiguous'):
+        return '', cached.get('source') or 'catalogue-cache', False, cached.get('status')
+
+    timeout = int(MISSING_ARTWORK_CONFIG.get('request_timeout', 15))
+    selected, status, detail = _album_type_catalogue_consensus(
+        artist, album_title, timeout=timeout)
+    if status == 'matched' and selected:
+        cache_root[key] = {
+            'type': selected, 'status': 'matched', 'source': detail,
             'checked_at': datetime.now(timezone.utc).isoformat(),
         }
-        store[str(group_id)] = entry
-
-    # A release-group MBID can be stale or copied from a different album; never tag it
-    # unless both title and credited artist agree with the local album identity.
-    if album_title and _trk_key(entry.get('title') or '') != _trk_key(album_title):
-        return None
-    if artist and not _mb_date_artist_credit_matches(entry.get('artist_credit'), artist):
-        return None
-    return {
-        'id': str(group_id),
-        'title': str(entry.get('title') or ''),
-        'artist_credit': entry.get('artist_credit') or [],
-        'primary-type': entry.get('primary_type') or '',
-        'secondary-types': entry.get('secondary_types') or [],
-    }
-
-
-def _resolve_album_release_group(album_root, tags, cache):
-    """Resolve a validated release-group using tagged MBIDs first, exact search last."""
-    album_root = Path(album_root)
-
-    def majority_value(keys):
-        vals = [str(tag.get(key) or '').strip() for tag in tags for key in keys
-                if str(tag.get(key) or '').strip()]
-        if not vals:
-            return ''
-        counts = Counter(vals)
-        ranked = counts.most_common()
-        if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
-            return ''  # ambiguous identity: don't choose an arbitrary tag
-        return ranked[0][0]
-
-    artist = majority_value(('albumartist', 'album_artist')) or majority_value(('artist',))
-    title = majority_value(('album',))
-    is_disc_dir = bool(re.fullmatch(r'(?:disk|disc|cd|vinyl|lp)\s*0*\d+',
-                                    album_root.name, re.I))
-    if not artist:
-        artist = album_root.parent.parent.name if is_disc_dir else album_root.parent.name
-    if not title or is_disc_dir:
-        title = album_root.parent.name if is_disc_dir else (title or album_root.name)
-    if not artist or not title:
-        return None, artist, title, 'missing-local-identity'
-
-    rgids = {str(tag.get('musicbrainz_releasegroupid') or '').strip()
-             for tag in tags if str(tag.get('musicbrainz_releasegroupid') or '').strip()}
-    mbids = {str(tag.get('musicbrainz_albumid') or '').strip()
-             for tag in tags if str(tag.get('musicbrainz_albumid') or '').strip()}
-
-    # 1. A single release-group MBID already present in the files.
-    if len(rgids) == 1:
-        group_id = next(iter(rgids))
-        detail = _mb_group_type_details(group_id, artist, title, cache)
-        if detail:
-            return detail, artist, title, 'tagged-release-group-id'
-
-    # 2. Resolve release MBIDs to their parent group; ignore conflicting release IDs.
-    if len(mbids) == 1:
-        mbid = next(iter(mbids))
-        release_cache_key = f'__album_type_release_group_v1__:{mbid}'
-        group_id = cache.get(release_cache_key)
-        if group_id is None:
-            try:
-                release = _mb_json(f'release/{mbid}?inc=release-groups')
-                group_id = str((release.get('release-group') or {}).get('id') or '')
-                cache[release_cache_key] = group_id or ''
-            except Exception as exc:
-                if not _mb_transient(exc):
-                    print(f'[album_type_sync] MusicBrainz release {mbid}: {exc}', file=sys.stderr)
-                group_id = ''
-        if group_id:
-            detail = _mb_group_type_details(group_id, artist, title, cache)
-            if detail:
-                return detail, artist, title, 'tagged-release-id'
-
-    # 3. No usable MBID: exact artist-credit + release-group title search.
-    group_id, _search_year = _mb_exact_album_group(artist, title, cache)
-    if group_id:
-        detail = _mb_group_type_details(group_id, artist, title, cache)
-        if detail:
-            return detail, artist, title, 'exact-artist-title-search'
-    return None, artist, title, 'no-exact-musicbrainz-match'
+        return selected, detail, False, 'catalogues'
+    if status in ('not-found', 'ambiguous'):
+        cache_root[key] = {
+            'type': '', 'status': status, 'source': detail,
+            'checked_at': datetime.now(timezone.utc).isoformat(),
+        }
+        return '', detail, False, status
+    # If MusicBrainz was offline, catalogues are still allowed. If catalogue calls also
+    # failed, retain the album as retryable; never cache the network error as a no-match.
+    return '', f'{mb_source}; {detail}', True, 'deferred'
 
 
 def _write_musicbrainz_album_type(path, album_type):
-    """Replace all values of MUSICBRAINZ_ALBUMTYPE with one canonical value."""
+    """Replace all values with one canonical type; an empty value clears corrupt tags."""
     path = Path(path)
-    value = str(album_type or '').strip()
-    if not value:
-        return
+    value = _album_type_token(album_type)
     if path.suffix.lower() == '.flac':
         if not shutil.which('metaflac'):
             raise RuntimeError('metaflac non trovato: impossibile scrivere MUSICBRAINZ_ALBUMTYPE')
-        _metaflac_run('--remove-tag=MUSICBRAINZ_ALBUMTYPE',
-                      f'--set-tag=MUSICBRAINZ_ALBUMTYPE={value}', path=path)
+        args = [
+            '--remove-tag=MUSICBRAINZ_ALBUMTYPE',
+            '--remove-tag=MUSICBRAINZ_ALBUM_TYPE',
+            '--remove-tag=MUSICBRAINZ ALBUM TYPE',
+            '--remove-tag=MUSICBRAINZ_ALBUMTYPES',
+            '--remove-tag=MUSICBRAINZ_ALBUM_TYPES',
+            '--remove-tag=MUSICBRAINZ ALBUM TYPES',
+            '--remove-tag=MUSICBRAINZ ALBUMTYPE',
+        ]
+        if value:
+            args.append(f'--set-tag=MUSICBRAINZ_ALBUMTYPE={value}')
+        _metaflac_run(*args, path=path)
     else:
         _rewrite_nonflac(path, {'musicbrainz_albumtype': value})
 
 
-def run_album_type_sync(dry_run=False, base=None, album_dirs_only=None):
-    """Apply one MusicBrainz album-type label to every logical album in the library.
+def _album_type_storage_is_single(path, expected):
+    """Audit raw tag frames/comments where ffprobe can hide duplicate aliases."""
+    path = Path(path)
+    wanted = _album_type_token(expected)
+    if not wanted:
+        return True
+    suffix = path.suffix.lower()
+    aliases = {'musicbrainzalbumtype', 'musicbrainzalbumtypes'}
+    try:
+        if suffix == '.flac':
+            if not shutil.which('metaflac'):
+                return True
+            raw = subprocess.check_output(
+                ['metaflac', '--export-tags-to=-', str(path)],
+                text=True, encoding='utf-8', errors='replace',
+                stderr=subprocess.DEVNULL,
+            )
+            values = []
+            for line in raw.splitlines():
+                key, separator, value = line.partition('=')
+                if separator and re.sub(r'[^a-z0-9]+', '', key.casefold()) in aliases:
+                    values.append(value.strip())
+            return values == [wanted]
+        if suffix == '.mp3':
+            from mutagen.id3 import ID3, ID3NoHeaderError
+            try:
+                tags = ID3(str(path))
+            except ID3NoHeaderError:
+                tags = ID3()
+            values = []
+            for frame in tags.getall('TXXX'):
+                desc = re.sub(r'[^a-z0-9]+', '', str(getattr(frame, 'desc', '')).casefold())
+                if desc in aliases:
+                    values.extend(str(value).strip() for value in frame.text)
+            return values == [wanted]
+        if suffix in {'.m4a', '.mp4'}:
+            from mutagen.mp4 import MP4
+            audio = MP4(str(path))
+            values = []
+            for key, raw_values in (audio.tags or {}).items():
+                text = str(key)
+                if not text.startswith('----:com.apple.iTunes:'):
+                    continue
+                desc = re.sub(r'[^a-z0-9]+', '', text.rsplit(':', 1)[-1].casefold())
+                if desc in aliases:
+                    for value in raw_values:
+                        try:
+                            values.append(bytes(value).decode('utf-8').strip())
+                        except Exception:
+                            values.append(str(value).strip())
+            return values == [wanted]
+        if suffix in {'.ogg', '.oga', '.opus'}:
+            if suffix == '.opus':
+                from mutagen.oggopus import OggOpus as AudioFile
+            else:
+                from mutagen.oggvorbis import OggVorbis as AudioFile
+            audio = AudioFile(str(path))
+            values = []
+            for key, raw_values in (audio.tags or {}).items():
+                if re.sub(r'[^a-z0-9]+', '', str(key).casefold()) in aliases:
+                    values.extend(str(value).strip() for value in raw_values)
+            return values == [wanted]
+    except Exception:
+        # If a raw-frame audit is unavailable, rely on ffprobe's visible values and
+        # do not turn an optional inspection into a failed metadata run.
+        return True
+    return True
 
-    The selected value follows issue #26 priority. If MusicBrainz is unavailable, existing
-    multiple values are still reduced to one; missing values are left blank and reported.
+
+def _rotate_roots_after_cursor(items, cursor):
+    """Round-robin a sorted sequence after the last persisted root, preserving determinism."""
+    items = list(items)
+    if not items or not cursor:
+        return items
+    keys = [str(item[0]) for item in items]
+    for index, key in enumerate(keys):
+        if key > str(cursor):
+            return items[index:] + items[:index]
+    return items
+
+
+
+def _album_folder_has_healthy_artwork(album_root):
+    """Return whether the album folder already contains a valid-size image file."""
+    root = Path(album_root)
+    threshold = max(1, int(MISSING_ARTWORK_CONFIG.get('min_existing_cover_bytes', 32768)))
+    image_exts = {'.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif'}
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if (os.path.splitext(entry.name)[1].lower() not in image_exts or
+                        norm_bare(os.path.splitext(entry.name)[0]) == 'artist' or
+                        not entry.is_file(follow_symlinks=False)):
+                    continue
+                try:
+                    if entry.stat(follow_symlinks=False).st_size >= threshold:
+                        return True
+                except OSError:
+                    continue
+    except OSError:
+        return False
+    return False
+
+def run_album_type_sync(dry_run=False, base=None, album_dirs_only=None):
+    """Normalize existing album-type tags, then fill missing labels from free verified catalogues.
+
+    Existing valid track tags remain authoritative and use the configured priority. For albums
+    with no valid tag, resolve MusicBrainz primary/secondary release-group types; if unavailable,
+    require exact agreement between Deezer and TheAudioDB before writing a fallback type.
     """
     base = Path(base) if base else LIBRARY_ROOT
     folders = {}
@@ -12088,76 +14571,118 @@ def run_album_type_sync(dry_run=False, base=None, album_dirs_only=None):
 
     all_files = [path for files in folders.values() for path in files]
     prefetch_probe(all_files, 'album_type_sync')
+
+    def local_priority(item):
+        root, files = item
+        tags = [probe(path) for path in files]
+        existing_values = [tag.get('musicbrainz_albumtype') or '' for tag in tags]
+        selected = _select_album_type(existing_values)
+        raw_values = [str(tag.get('musicbrainz_albumtype') or '').strip() for tag in tags]
+        needs_normalization = (not selected or any(raw != selected for raw in raw_values))
+        art_missing = not _album_folder_has_healthy_artwork(root)
+        return (0 if needs_normalization else 1, 0 if art_missing else 1,
+                str(root).casefold())
+
     try:
-        cache = json.loads(MBDATE_CACHE.read_text(encoding='utf-8'))
-        if not isinstance(cache, dict):
-            cache = {}
+        mb_cache = json.loads(MBDATE_CACHE.read_text(encoding='utf-8'))
+        if not isinstance(mb_cache, dict):
+            mb_cache = {}
     except Exception:
-        cache = {}
+        mb_cache = {}
 
-    synced = normalized = pending = errors = no_type = 0
-    pending_samples = []
-    progress = _ProgressBar('album_type_sync', len(folders), 'album', subphase=True)
-    for album_index, (root, files) in enumerate(sorted(folders.items()), 1):
-        progress.update(album_index)
-        try:
-            tags = [probe(path) for path in files]
-            existing_values = [tag.get('musicbrainz_albumtype') or '' for tag in tags]
-            existing_type = _select_album_type(existing_values)
-            group, artist, title, reason = _resolve_album_release_group(root, tags, cache)
-            mb_type = _musicbrainz_album_type_from_group(group) if group else ''
-            selected = mb_type or existing_type
+    ordered = sorted(folders.items(), key=local_priority)
+    normalized = no_type = errors = processed = with_type = 0
+    filled_mb = filled_catalogue = deferred = ambiguous = 0
+    no_type_samples = []
+    progress = _ProgressBar('album_type_sync_fonti_gratuite', len(ordered), 'album', subphase=True)
+    try:
+        for album_index, (root, files) in enumerate(ordered, 1):
+            progress.update(album_index)
+            processed += 1
+            try:
+                tags = [probe(path) for path in files]
+                existing_values = [tag.get('musicbrainz_albumtype') or '' for tag in tags]
+                selected = _select_album_type(existing_values)
+                source = 'existing-tags'
+                resolution_status = 'existing'
+                artist_values = [str(tag.get('albumartist') or tag.get('album_artist') or '').strip()
+                                 for tag in tags]
+                artist_values = [value for value in artist_values if value]
+                album_values = [str(tag.get('album') or '').strip() for tag in tags]
+                album_values = [value for value in album_values if value]
+                artist = Counter(artist_values).most_common(1)[0][0] if artist_values else root.parent.name
+                title = Counter(album_values).most_common(1)[0][0] if album_values else root.name
+                raw_values = [str(tag.get('musicbrainz_albumtype') or '').strip() for tag in tags]
 
-            if not selected:
-                no_type += 1
-                pending += 1
-                if len(pending_samples) < 15:
-                    pending_samples.append(f'{artist or root.parent.name} / {title or root.name} ({reason})')
-                continue
+                # Only a genuinely missing/invalid album type triggers online lookups.
+                if not selected:
+                    selected, source, was_deferred, resolution_status = _resolve_missing_album_type(
+                        artist, title, tags, mb_cache, dry_run=dry_run)
+                    if was_deferred:
+                        deferred += 1
+                    elif resolution_status == 'ambiguous':
+                        ambiguous += 1
+                    elif selected:
+                        if source.startswith('musicbrainz'):
+                            filled_mb += 1
+                        else:
+                            filled_catalogue += 1
 
-            # All audio files in the logical album get exactly one label. This also removes
-            # legacy repeated/semicolon-separated values and resolves conflicts consistently.
-            needs_write = any(
-                _select_album_type([tag.get('musicbrainz_albumtype') or '']) != selected
-                or str(tag.get('musicbrainz_albumtype') or '').strip() != selected
-                for tag in tags
-            )
-            if needs_write:
+                needs_write = bool(selected) and any(
+                    raw != selected for raw in raw_values
+                )
+                if selected and not needs_write:
+                    needs_write = any(not _album_type_storage_is_single(path, selected) for path in files)
+                if needs_write:
+                    progress.clear()
+                    existing_summary = ', '.join(sorted({value for value in raw_values if value}))
+                    if not existing_summary:
+                        existing_summary = '(vuoto/non valido)'
+                    print(f"{'[dry] ' if dry_run else ''}ALBUMTYPE {artist} / {title}: "
+                          f'{existing_summary} -> {selected} (fonte: {source})', flush=True)
+                    if not dry_run:
+                        for path in files:
+                            _write_musicbrainz_album_type(path, selected)
+                            invalidate_probe_cache([path])
+                    normalized += 1
+
+                if selected:
+                    with_type += 1
+                else:
+                    no_type += 1
+                    if len(no_type_samples) < 25:
+                        no_type_samples.append(
+                            f'{artist} / {title} [{resolution_status}: {source}]'
+                        )
+            except Exception as exc:
+                errors += 1
                 progress.clear()
-                print(f"{'[dry] ' if dry_run else ''}ALBUMTYPE {artist or root.parent.name} / "
-                      f'{title or root.name}: '
-                      f'{existing_type or "(vuoto)"} -> {selected}'
-                      f'{" (MusicBrainz)" if mb_type else " (priorita' tag esistenti; MB non risolto)"}')
-                if not dry_run:
-                    for path in files:
-                        _write_musicbrainz_album_type(path, selected)
-                        invalidate_probe_cache([path])
-                normalized += 1
-            if group:
-                synced += 1
-            else:
-                pending += 1
-                if len(pending_samples) < 15:
-                    pending_samples.append(f'{artist or root.parent.name} / {title or root.name} ({reason})')
-        except Exception as exc:
-            errors += 1
-            progress.clear()
-            print(f'[album_type_sync][ERRORE] {root}: {exc}', file=sys.stderr)
-    progress.close(complete=True)
-    if not dry_run:
-        _write_json_atomic(MBDATE_CACHE, cache)
-        flush_probe_cache()
-    print(f'album_type_sync: {len(folders)} album controllati, {synced} risolti MusicBrainz, '
-          f'{normalized} album normalizzati, {pending} senza match/tipo, '
-          f'{no_type} senza alcun tipo disponibile, {errors} errori')
-    if pending_samples:
-        print('  [album_type_sync][retry] esempi senza tipo MusicBrainz confermato:')
-        for item in pending_samples:
-            print(f'    - {item}')
-        if pending > len(pending_samples):
-            print(f'    ... altri {pending - len(pending_samples)} album in attesa')
-    return {'checked': len(folders), 'matched': synced, 'normalized': normalized,
-            'pending': pending, 'without_type': no_type, 'errors': errors}
+                print(f'[album_type_sync][ERRORE] {root}: {exc}', file=sys.stderr)
+    finally:
+        progress.close(complete=(processed >= len(ordered)))
+        if not dry_run:
+            _write_json_atomic(MBDATE_CACHE, mb_cache)
+            flush_probe_cache()
+
+    print(f'album_type_sync: {processed}/{len(ordered)} album elaborati, '
+          f'{with_type} con tipo valido, {normalized} album normalizzati/impostati '
+          f'({filled_mb} MusicBrainz, {filled_catalogue} consenso Deezer+TheAudioDB), '
+          f'{no_type} senza tipo, {deferred} rinviati per rete, {ambiguous} ambigui, '
+          f'{errors} errori.', flush=True)
+    if no_type_samples:
+        print('  [album_type_sync][pending] nessun tipo assegnato (fonte assente, errore o ambiguita):',
+              flush=True)
+        for item in no_type_samples:
+            print(f'    - {item}', flush=True)
+        if no_type > len(no_type_samples):
+            print(f'    ... altri {no_type - len(no_type_samples)} album', flush=True)
+    return {
+        'checked': processed, 'total': len(ordered), 'matched': with_type,
+        'normalized': normalized, 'filled_musicbrainz': filled_mb,
+        'filled_catalogues': filled_catalogue, 'pending': no_type,
+        'without_type': no_type, 'deferred': deferred, 'ambiguous': ambiguous,
+        'errors': errors, 'source': 'local-tags+musicbrainz+deezer+theaudiodb',
+    }
 
 
 def _mb_release_is_unlabelled_cdr(release):
@@ -12210,11 +14735,14 @@ def _mb_preferred_release_year(group_id, cache, inspect_releases=False,
     store = cache.setdefault('__original_release_year__', {})
     # Cache policy is versioned and annotation-aware: a plain Official year must never
     # mask a later lookup that can see an explicitly annotated original date.
-    cache_key = f'{group_id}:official-original-v4:{identity_key}:annotations={int(bool(inspect_releases))}'
+    cache_key = f'{group_id}:official-original-v5:{identity_key}:annotations={int(bool(inspect_releases))}'
     cached = store.get(cache_key)
+    if _MB_EXHAUSTIVE_MODE and cache_key in _MB_EXHAUSTIVE_EMPTY_YEAR_GROUPS:
+        return None, None
     cache_days = 90 if isinstance(cached, dict) and cached.get('year') else 7
     if _mb_date_cache_fresh(cached, cache_days):
-        return (cached.get('year') or None, cached.get('source') or None)
+        if cached.get('year') or not _MB_EXHAUSTIVE_MODE:
+            return (cached.get('year') or None, cached.get('source') or None)
 
     pattern = re.compile(
         r'(?i)\b(?:original(?:\s+release)?\s+date|'
@@ -12269,7 +14797,7 @@ def _mb_preferred_release_year(group_id, cache, inspect_releases=False,
             if status and status != 'official':
                 continue
             title = str(release.get('title') or '').strip()
-            if wanted_title and _trk_key(title) != wanted_title:
+            if wanted_title and not _mb_album_title_equivalent(title, expected_title):
                 continue
             if expected_artist and not _mb_date_artist_credit_matches(
                     release.get('artist-credit'), expected_artist):
@@ -12280,6 +14808,8 @@ def _mb_preferred_release_year(group_id, cache, inspect_releases=False,
 
         if expected_title and expected_artist and all_releases and not official:
             # Wrong or stale release-group ID: caller may still try an exact text search.
+            if _MB_EXHAUSTIVE_MODE:
+                _MB_EXHAUSTIVE_EMPTY_YEAR_GROUPS.add(cache_key)
             return None, None
 
         # Some groups contain a no-label CD-R dated before the real retail release
@@ -12304,7 +14834,7 @@ def _mb_preferred_release_year(group_id, cache, inspect_releases=False,
                     break
             if not year:
                 group_data = _mb_json(f'release-group/{group_id}?inc=artist-credits%2Bannotation')
-                if expected_title and _trk_key(group_data.get('title') or '') != wanted_title:
+                if expected_title and not _mb_album_title_equivalent(group_data.get('title') or '', expected_title):
                     return None, None
                 if expected_artist and not _mb_date_artist_credit_matches(
                         group_data.get('artist-credit'), expected_artist):
@@ -12322,6 +14852,8 @@ def _mb_preferred_release_year(group_id, cache, inspect_releases=False,
             # or a CD-R and may be the very incorrect year this phase is repairing.
             store[cache_key] = {'year': '', 'source': '',
                                 'checked_at': datetime.now(timezone.utc).isoformat()}
+            if _MB_EXHAUSTIVE_MODE:
+                _MB_EXHAUSTIVE_EMPTY_YEAR_GROUPS.add(cache_key)
             return None, None
     except Exception as exc:
         if not _mb_transient(exc):
@@ -12346,6 +14878,9 @@ _CURATED_ORIGINAL_YEAR_OVERRIDES = {
     'in rainbows disk 2': '2007',
     'in rainbows disc 2': '2007',
 }
+_CURATED_ARTIST_ALBUM_YEAR_OVERRIDES = {
+    ('daft punk', 'alive 2007'): '2007',
+}
 
 
 def _curated_original_year_for_album(album_path, tags):
@@ -12367,7 +14902,9 @@ def _curated_original_year_for_album(album_path, tags):
             title_values.append(f'{path.parent.name} {path.name}')
         artist_values.append(path.parent.name)
 
-    if not any(norm(value) == 'radiohead' for value in artist_values if value):
+    artist_keys = {norm(value) for value in artist_values if value}
+    is_radiohead = 'radiohead' in artist_keys
+    if not is_radiohead and 'daft punk' not in artist_keys:
         return None
 
     seen = set()
@@ -12379,9 +14916,14 @@ def _curated_original_year_for_album(album_path, tags):
         if not key or key in seen:
             continue
         seen.add(key)
-        year = _CURATED_ORIGINAL_YEAR_OVERRIDES.get(key)
-        if year:
-            return year
+        if is_radiohead:
+            year = _CURATED_ORIGINAL_YEAR_OVERRIDES.get(key)
+            if year:
+                return year
+        for artist_key in artist_keys:
+            year = _CURATED_ARTIST_ALBUM_YEAR_OVERRIDES.get((artist_key, key))
+            if year:
+                return year
     return None
 
 
@@ -12412,17 +14954,19 @@ def _authoritative_year(album, files, probe_fn, cache, tags_seen=None):
 
     album_artist = next((str(t.get('albumartist') or t.get('album_artist') or '').strip()
                          for t in tags_seen if str(t.get('albumartist') or t.get('album_artist') or '').strip()), '')
-    if not album_artist:
-        album_artist = next((str(t.get('artist') or '').strip() for t in tags_seen
-                             if str(t.get('artist') or '').strip()), '')
-    album_title = next((str(t.get('album') or '').strip() for t in tags_seen
-                        if str(t.get('album') or '').strip()), '') or album.name
     is_disc_dir = bool(re.fullmatch(r'(?:disk|disc|cd|vinyl|lp)\s*0*\d+',
                                      Path(album).name, re.I))
-    if not album_artist and album.parent.name:
-        album_artist = album.parent.parent.name if is_disc_dir else album.parent.name
-    if is_disc_dir and (not album_title or _trk_key(album_title) == _trk_key(Path(album).name)):
-        album_title = album.parent.name
+    path_artist = album.parent.parent.name if is_disc_dir else album.parent.name
+    # Track ARTIST may be a feat/collaboration credit; the directory is a safer fallback
+    # than querying MusicBrainz with the first track's performer list.
+    album_artist = album_artist or path_artist or next(
+        (str(t.get('artist') or '').strip() for t in tags_seen if str(t.get('artist') or '').strip()), '')
+    album_title, conflicting_tag_title = _metadata_album_title(album, tags_seen, is_disc_dir=is_disc_dir)
+    if not album_title:
+        album_title = album.name
+    if conflicting_tag_title:
+        print(f'[date_heal][identity] {album_artist}: tag ALBUM={conflicting_tag_title!r} '
+              f'non concorda con la cartella; uso {album_title!r}', file=sys.stderr)
 
     curated_year = _curated_original_year_for_album(album, tags_seen)
     if curated_year:
@@ -12444,11 +14988,14 @@ def _authoritative_year(album, files, probe_fn, cache, tags_seen=None):
     if mbid:
         cache_key = f'__release_group_id_for_release_v3__:{mbid}'
         group_id = cache.get(cache_key)
-        if group_id is None:
+        if group_id is None or (_MB_EXHAUSTIVE_MODE and not group_id
+                                and cache_key not in _MB_EXHAUSTIVE_EMPTY_RELEASE_LINKS):
             try:
                 release = _mb_json(f'release/{mbid}?inc=release-groups')
                 group_id = str((release.get('release-group') or {}).get('id') or '')
                 cache[cache_key] = group_id or ''
+                if _MB_EXHAUSTIVE_MODE and not group_id:
+                    _MB_EXHAUSTIVE_EMPTY_RELEASE_LINKS.add(cache_key)
             except Exception as exc:
                 if not _mb_transient(exc):
                     print(f'[date_heal] release MusicBrainz non disponibile per {mbid}: {exc}',
@@ -12462,13 +15009,20 @@ def _authoritative_year(album, files, probe_fn, cache, tags_seen=None):
                 return year, source
 
     # Last resort: exact title + artist-credit search, then the same complete Official browse.
-    group_id, _searched_year = _mb_exact_album_group(album_artist, album_title, cache)
-    if group_id:
-        year, source = _mb_preferred_release_year(
-            group_id, cache, inspect_releases=bonus_disc,
-            expected_artist=album_artist, expected_title=album_title)
-        if year and year.isdigit():
-            return year, source
+    search_artists = [album_artist]
+    path_artist = album.parent.parent.name if is_disc_dir else album.parent.name
+    if path_artist and _trk_key(path_artist) not in {_trk_key(v) for v in search_artists}:
+        search_artists.append(path_artist)
+    for search_artist in search_artists:
+        group_id, _searched_year = _mb_exact_album_group(search_artist, album_title, cache)
+        if group_id:
+            year, source = _mb_preferred_release_year(
+                group_id, cache, inspect_releases=bonus_disc,
+                expected_artist=search_artist, expected_title=album_title)
+            if year and year.isdigit():
+                return year, source
+        if _mb_circuit_open() and not _MB_EXHAUSTIVE_MODE:
+            break
     return None, None
 
 def _root_album_title_keys(root, files):
@@ -12630,49 +15184,71 @@ def run_date_heal(dry_run=False, base=None, album_dirs_only=None):
     have_metaflac = bool(_sh.which('metaflac'))
     base = Path(base) if base else LIBRARY_ROOT
     try:
-        cache = json.loads(MBDATE_CACHE.read_text())
+        cache = json.loads(MBDATE_CACHE.read_text(encoding='utf-8'))
     except Exception:
         cache = {}
     try:
-        tcache = json.loads(MBTITLE_CACHE.read_text())
+        tcache = json.loads(MBTITLE_CACHE.read_text(encoding='utf-8'))
     except Exception:
         tcache = {}
     HEAL_CACHE = SCRIPT_DIR / '.heal_cache.json'
     try:
-        heal_cache = json.loads(HEAL_CACHE.read_text())
+        heal_cache = json.loads(HEAL_CACHE.read_text(encoding='utf-8'))
     except Exception:
         heal_cache = {}
-    # v0.151 adds source-verified original-year overrides and repairs legacy RELEASEDATE
-    # values even while MusicBrainz is offline. Invalidate earlier cached decisions once.
-    if not isinstance(heal_cache, dict) or heal_cache.get('__version__') != 6:
-        heal_cache = {'__version__': 6}
+    # v0.154: root-level signatures and a round-robin cursor replace the physical-folder cache.
+    if not isinstance(heal_cache, dict) or heal_cache.get('__version__') != 8:
+        heal_cache = {'__version__': 8}
+    if _MB_EXHAUSTIVE_MODE and not dry_run:
+        def _save_date_exhaustive_checkpoint():
+            _write_json_atomic(MBDATE_CACHE, cache)
+            _write_json_atomic(MBTITLE_CACHE, tcache)
+            _write_json_atomic(HEAL_CACHE, heal_cache)
+            flush_probe_cache()
+        _MB_EXHAUSTIVE_CHECKPOINT_CALLBACK[0] = _save_date_exhaustive_checkpoint
     if not dry_run:
         n_purged = _mb_cache_purge_negatives(cache, tcache)
         if n_purged:
             print(f"  [date_heal] ripulita la cache MusicBrainz da {n_purged} voci 'nessun dato' "
                   f"(potevano essere errori temporanei): verranno richieste di nuovo, una volta sola")
-    healed = checked = errors = stripped = failed_write = skipped_cached = unresolved = 0
+
+    healed = checked = errors = stripped = failed_write = skipped_cached = unresolved = deferred = 0
     unresolved_samples = []
     folders = {}
-    for r in _walk_audio(base, AUDIO_EXT):
-        if not r[-1].endswith('.backup'):
-            f = base.joinpath(*r)
-            folders.setdefault(f.parent, []).append(f)
-    prefetch_probe([f for fl in folders.values() for f in fl], 'date_heal')
+    for relative in _walk_audio(base, AUDIO_EXT):
+        if relative[-1].endswith(('.backup', '.meta-backup')) or _META_BACKUP_DIR in relative:
+            continue
+        f = base.joinpath(*relative)
+        root = _album_root_for_file(base, f)
+        folders.setdefault(root, []).append(f)
+    if album_dirs_only is not None:
+        wanted = {Path(item).resolve() for item in album_dirs_only}
+        folders = {root: files for root, files in folders.items()
+                   if any(root.resolve() == item or root.resolve() in item.parents
+                          or item in root.resolve().parents for item in wanted)}
 
-    mbid_result = _repair_mbid_sanity(base, cache, tcache, dry_run=dry_run)
+    prefetch_probe([f for fl in folders.values() for f in fl], 'date_heal')
+    if _MB_EXHAUSTIVE_STANDALONE:
+        # The dedicated standalone command is deliberately scoped to original dates and
+        # album types; the full --all pipeline retains its regular MBID sanity maintenance.
+        mbid_result = {'roots': 0, 'errors': 0}
+    else:
+        mbid_result = _repair_mbid_sanity(base, cache, tcache, dry_run=dry_run,
+                                          album_dirs_only=album_dirs_only)
     stripped = mbid_result.get('roots', 0)
     errors += mbid_result.get('errors', 0)
 
-    sorted_folders = sorted(folders.items())
-    progress = _ProgressBar('date_heal', len(sorted_folders), 'album', subphase=True)
-    for album_index, (album, files) in enumerate(sorted_folders, 1):
+    ordered = _rotate_roots_after_cursor(sorted(folders.items()), heal_cache.get('__date_heal_cursor_v2__'))
+    progress = _ProgressBar('date_heal', len(ordered), 'album', subphase=True)
+    offline_budget = None if _MB_EXHAUSTIVE_MODE else 100
+    offline_processed = 0
+    last_root = str(heal_cache.get('__date_heal_cursor_v2__') or '')
+    for album_index, (album, files) in enumerate(ordered, 1):
         progress.update(album_index)
         try:
             tags = [probe(f) for f in files]
             years = []
             for tag in tags:
-                # Include RELEASEDATE-only albums: Navidrome uses it for album identity.
                 for key in ('originaldate', 'date', 'releasedate', 'release_date', 'year'):
                     value = str(tag.get(key) or '').strip()
                     match = re.match(r'^(19|20)\d{2}', value)
@@ -12680,19 +15256,18 @@ def run_date_heal(dry_run=False, base=None, album_dirs_only=None):
                         years.append(match.group(0))
                         break
             curated_year = _curated_original_year_for_album(album, tags)
-            # A valid ORIGINALDATE is the signal that the original year is already known.
-            # Still re-check exact curated corrections (e.g. Radiohead reissue tags), but
-            # newly include albums where every date/year field is blank.
+            # Query every logical album missing ORIGINALDATE on at least one track.
             has_original_year = bool(tags) and all(
                 re.match(r'^(19|20)\d{2}', str(tag.get('originaldate') or '').strip())
                 for tag in tags
             )
             if has_original_year and not curated_year:
+                last_root = str(album)
+                if not dry_run:
+                    heal_cache['__date_heal_cursor_v2__'] = last_root
                 continue
             checked += 1
-            maj = Counter(years).most_common(1)[0][0] if years else curated_year
 
-            # Strong cache signature: mtime+size per file, tags/MBIDs and NFO identity.
             stat_sig = []
             for f in files:
                 st = f.stat()
@@ -12734,21 +15309,46 @@ def run_date_heal(dry_run=False, base=None, album_dirs_only=None):
             )
             if cached_ok:
                 skipped_cached += 1
+                last_root = str(album)
+                if not dry_run:
+                    heal_cache['__date_heal_cursor_v2__'] = last_root
                 continue
 
-            year, fonte = _authoritative_year(
-                album, files, probe, cache, tags_seen=tags)
+            if _mb_circuit_open() and not _MB_EXHAUSTIVE_MODE:
+                deferred += 1
+                offline_processed += 1
+                last_root = str(album)
+                if not dry_run:
+                    heal_cache['__date_heal_cursor_v2__'] = last_root
+                if offline_budget is not None and offline_processed >= offline_budget:
+                    deferred += max(0, len(ordered) - album_index)
+                    break
+                continue
+
+            if _MB_EXHAUSTIVE_MODE:
+                _MB_EXHAUSTIVE_CURRENT_ALBUM[0] = (
+                    f'{album.parent.name} / {album.name} [{album_index}/{len(ordered)}]')
+            year, fonte = _authoritative_year(album, files, probe, cache, tags_seen=tags)
             if not year or not str(year).isdigit() or not _is_authoritative_original_year_source(fonte):
-                # Never turn NFO/RELEASEDATE/folder values into proof of an original year.
-                # Exact source-verified overrides are permitted when MusicBrainz is offline.
+                if _mb_circuit_open() and not _MB_EXHAUSTIVE_MODE:
+                    deferred += 1
+                    offline_processed += 1
+                    last_root = str(album)
+                    if not dry_run:
+                        heal_cache['__date_heal_cursor_v2__'] = last_root
+                    if offline_budget is not None and offline_processed >= offline_budget:
+                        deferred += max(0, len(ordered) - album_index)
+                        break
+                    continue
                 unresolved += 1
                 if len(unresolved_samples) < 20:
                     unresolved_samples.append(f'{album.parent.name} / {album.name}')
                 heal_cache.pop(str(album), None)
+                last_root = str(album)
+                if not dry_run:
+                    heal_cache['__date_heal_cursor_v2__'] = last_root
                 continue
 
-            # DATE may be absent on a FLAC after fix_date_tags removes the redundant field;
-            # if present, it must be correct. ORIGINALDATE and RELEASEDATE are mandatory.
             needs_update = any(
                 str(tag.get('originaldate') or '').strip()[:4] != str(year)
                 or str(tag.get('releasedate') or tag.get('release_date') or '').strip()[:4] != str(year)
@@ -12761,10 +15361,12 @@ def run_date_heal(dry_run=False, base=None, album_dirs_only=None):
             if needs_update:
                 progress.clear()
                 print(f"{'[dry] ' if dry_run else ''}HEAL {album.parent.name} / {album.name}: "
-                      f'date {maj or "assente"} -> {year} ({fonte}); aggiorno DATE/ORIGINALDATE/RELEASEDATE')
+                      f'date {years[0] if years else "assente"} -> {year} ({fonte}); '
+                      'aggiorno DATE/ORIGINALDATE/RELEASEDATE')
             if dry_run:
                 if needs_update:
                     healed += 1
+                last_root = str(album)
                 continue
 
             ok = True
@@ -12795,9 +15397,7 @@ def run_date_heal(dry_run=False, base=None, album_dirs_only=None):
                             invalidate_probe_cache([f])
                     else:
                         try:
-                            date_updates = {
-                                'date': str(year), 'originaldate': str(year), 'releasedate': str(year)
-                            }
+                            date_updates = {'date': str(year), 'originaldate': str(year), 'releasedate': str(year)}
                             if str(current_tags.get('year') or '').strip():
                                 date_updates['year'] = str(year)
                             _rewrite_nonflac(f, date_updates)
@@ -12811,9 +15411,10 @@ def run_date_heal(dry_run=False, base=None, album_dirs_only=None):
                 else:
                     failed_write += 1
                     heal_cache.pop(str(album), None)
+                    last_root = str(album)
+                    heal_cache['__date_heal_cursor_v2__'] = last_root
                     continue
 
-            # Cache only confirmed MusicBrainz values, and use the post-write signature.
             post_sig = []
             for f in files:
                 st = f.stat()
@@ -12826,25 +15427,39 @@ def run_date_heal(dry_run=False, base=None, album_dirs_only=None):
                 'file_sig': post_file_sig, 'identity_sig': identity_sig,
                 'checked_at': datetime.now(timezone.utc).isoformat(),
             }
-        except Exception as e:
+            last_root = str(album)
+            heal_cache['__date_heal_cursor_v2__'] = last_root
+        except Exception as exc:
             errors += 1
             heal_cache.pop(str(album), None)
             progress.clear()
-            print(f'ERRORE: {album}: {e}', file=sys.stderr)
-    progress.close(complete=True)
+            print(f'ERRORE: {album}: {exc}', file=sys.stderr)
+            last_root = str(album)
+            if not dry_run:
+                heal_cache['__date_heal_cursor_v2__'] = last_root
+        finally:
+            if (not dry_run and _MB_EXHAUSTIVE_MODE and album_index % 10 == 0):
+                _write_json_atomic(MBDATE_CACHE, cache)
+                _write_json_atomic(MBTITLE_CACHE, tcache)
+                _write_json_atomic(HEAL_CACHE, heal_cache)
+    progress.close(complete=(last_root == (str(ordered[-1][0]) if ordered else '')))
     if not dry_run:
         _write_json_atomic(MBDATE_CACHE, cache)
         _write_json_atomic(MBTITLE_CACHE, tcache)
         _write_json_atomic(HEAL_CACHE, heal_cache)
     print(f'date_heal: {checked} controllati, {healed} corretti, '
-          f'{skipped_cached} gia ok (cache), {unresolved} irrisolti/ritentabili, '
-          f'{stripped} MBID rimossi, {failed_write} scritture fallite, {errors} errori')
+          f'{skipped_cached} gia ok (cache), {unresolved} senza match/ritentabili, '
+          f'{deferred} rinviati dal circuito MusicBrainz, {stripped} MBID rimossi, '
+          f'{failed_write} scritture fallite, {errors} errori')
     if unresolved_samples:
-        print('  [date_heal][retry] MusicBrainz non ha confermato una prima release Official per:')
+        print('  [date_heal][retry] esempi senza prima release Official confermata:')
         for sample in unresolved_samples:
             print(f'    - {sample}')
         if unresolved > len(unresolved_samples):
             print(f'    ... altri {unresolved - len(unresolved_samples)} album irrisolti')
+    return {'checked': checked, 'healed': healed, 'cached': skipped_cached,
+            'unresolved': unresolved, 'deferred': deferred,
+            'write_errors': failed_write, 'errors': errors + failed_write}
 
 
 # ===================== fase: fix date tags =====================
@@ -13954,14 +16569,15 @@ def _load_navidrome_env_file(report=True):
         'LIDARR_METADATA_PROFILE_ID', 'LIDARR_METADATA_PROFILE_NAME',
         'EXPORTIFY_FLAC_COMPRESSION_LEVEL', 'EXPORTIFY_FLAC_PROBE_TIMEOUT',
         'EXPORTIFY_PROBE_WORKERS', 'EXPORTIFY_WAVEFORM_WORKERS', 'EXPORTIFY_NO_VENV',
-        'EXPORTIFY_URL', 'MB_BASE', 'SLKSD_IMPORT_FOLDER', 'SLKSD_FAILED_FOLDER',
+        'EXPORTIFY_URL', 'MB_BASE', 'MB_FALLBACK_BASES', 'SLKSD_IMPORT_FOLDER', 'SLKSD_FAILED_FOLDER',
         'E2M_STORAGE_MOUNT', 'E2M_HOMELAB_ROOT', 'E2M_CONFIG_ROOT', 'E2M_LIBRARY_ROOT',
         'E2M_PLAYLIST_DIR', 'E2M_EXPORTIFY_DIR', 'E2M_ZIP_DIR', 'E2M_NAVIDROME_DB',
         'E2M_DEDUPE_TRASH', 'E2M_CACHE_DIR', 'E2M_LOG_DIR', 'E2M_USER_CONFIG_JSON',
         'E2M_MBDATE_CACHE', 'E2M_MBTITLE_CACHE', 'E2M_MB_ALBUMS_CACHE', 'E2M_FLAC16_CACHE',
         'E2M_ARTWORK_CACHE', 'E2M_NAVIDROME_DUPLICATE_CACHE', 'EXPORTIFY_STATE_DIR',
         'EXPORTIFY_COOKIE_DIR', 'JELLYFIN_MUSIC_ROOT', 'ND_ENV_FILE', 'LISTENBRAINZ_TOKEN',
-        'SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET', 'SPOTIFY_MARKET', 'TERMINAL_COLORS_ENABLED',
+        'SPOTIFY_MARKET', 'TERMINAL_COLORS_ENABLED',
+        'ALBUM_TYPE_MUSICBRAINZ_TIMEOUT',
     }
     allowed_prefixes = (
         'ND_PASS_', 'TERMINAL_COLOR_', 'TITLE_MATCH_PENALTY_', 'MISSING_ARTWORK_',
@@ -13990,7 +16606,11 @@ def _load_navidrome_env_file(report=True):
                 value = value.strip()
                 if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
                     value = value[1:-1]
-                if key not in os.environ:
+                current_value = str(os.environ.get(key) or '').strip()
+                # A blank exported placeholder (common with templated .env files) must not
+                # mask a real non-empty value in the next configured env file. Non-empty
+                # process values still have precedence over every file.
+                if key not in os.environ or (not current_value and value.strip()):
                     os.environ[key] = value
                     loaded_from_this_file = True
                     if key == 'MB_BASE' and value:
@@ -15230,8 +17850,8 @@ def _musicbrainz_cross_process_state():
                 pass
 
 
-def _musicbrainz_request_bytes(request, timeout=30, max_bytes=None):
-    """Richiesta MusicBrainz serializzata, rate-limited e condivisa fra processi."""
+def _musicbrainz_request_bytes_once(request, timeout=30, max_bytes=None):
+    """One MusicBrainz HTTP request, serialized and rate-limited across processes."""
     with _MB_REQUEST_LOCK:
         with _musicbrainz_cross_process_state() as (shared, save_shared):
             now_mono = time.monotonic()
@@ -15244,7 +17864,16 @@ def _musicbrainz_request_bytes(request, timeout=30, max_bytes=None):
                 float(shared.get('backoff_until') or 0.0) - now_wall)))
             delay = max(local_delay, shared_delay)
             if delay > 0:
-                time.sleep(delay)
+                shared_backoff_remaining = max(
+                    0.0, float(shared.get('backoff_until') or 0.0) - time.time())
+                if _MB_EXHAUSTIVE_MODE and shared_backoff_remaining > _MB_MIN_INTERVAL * 1.5:
+                    # Long server-directed backoffs must remain visible/interruptible too;
+                    # a plain sleep here would bypass the outage deadline and heartbeat.
+                    _mb_exhaustive_wait_until(
+                        time.monotonic() + delay, 'backoff MusicBrainz condiviso',
+                        reset_circuit=False)
+                else:
+                    time.sleep(delay)
 
             # Persist the request start as well as its completion, so a concurrent
             # invocation does not burst immediately after this process is interrupted.
@@ -15302,6 +17931,120 @@ def _musicbrainz_request_bytes(request, timeout=30, max_bytes=None):
                 shared['last_request_at'] = time.time()
                 save_shared()
                 raise
+
+
+_MB_ACTIVE_FALLBACK_BASE = ['']
+_MB_ACTIVE_FALLBACK_UNTIL = [0.0]
+_MB_FALLBACK_STICKY_SECONDS = 600.0  # prefer a working fallback for 10 minutes, then probe primary
+_MB_FALLBACK_LAST_NOTICE = ['']
+
+
+def _mb_fallback_bases():
+    """Return explicitly configured fallbacks, or official beta for the production API."""
+    raw = os.environ.get('MB_FALLBACK_BASES', '').strip()
+    if raw.casefold() in {'none', 'off', 'false', '0', 'disabled'}:
+        return []
+    if raw:
+        values = [item.strip().rstrip('/') + '/'
+                  for item in re.split(r'[,;]', raw) if item.strip()]
+    else:
+        primary = str(MB_BASE or 'https://musicbrainz.org/ws/2/').rstrip('/') + '/'
+        parsed = urllib.parse.urlsplit(primary)
+        if parsed.scheme == 'https' and (parsed.hostname or '').casefold() == 'musicbrainz.org' \
+                and parsed.path.rstrip('/') == '/ws/2':
+            values = ['https://beta.musicbrainz.org/ws/2/']
+        else:
+            values = []
+    primary = str(MB_BASE or 'https://musicbrainz.org/ws/2/').rstrip('/') + '/'
+    cleaned = []
+    for value in values:
+        parsed = urllib.parse.urlsplit(value)
+        if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.query or parsed.fragment:
+            continue
+        normalized = value.rstrip('/') + '/'
+        if normalized != primary and normalized not in cleaned:
+            cleaned.append(normalized)
+    return cleaned
+
+
+def _mb_fallback_eligible(exc):
+    """Do not use another host to bypass an explicit 429 or a valid client error."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (500, 502, 503, 504)
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, OSError))
+
+
+def _mb_rebase_request(request, old_base, new_base):
+    """Rebuild a GET request with the same path/query/headers against another API base."""
+    old_base = str(old_base).rstrip('/') + '/'
+    new_base = str(new_base).rstrip('/') + '/'
+    url = request.full_url
+    if not url.startswith(old_base):
+        return None
+    new_url = new_base + url[len(old_base):]
+    headers = dict(request.header_items())
+    headers.update(dict(getattr(request, 'unredirected_hdrs', {}) or {}))
+    return urllib.request.Request(
+        new_url, data=request.data, headers=headers,
+        origin_req_host=request.origin_req_host, unverifiable=request.unverifiable,
+        method=request.get_method())
+
+
+def _musicbrainz_request_bytes(request, timeout=30, max_bytes=None):
+    """Rate-limited MusicBrainz GET with a conservative official beta failover.
+
+    The fallback is only attempted for network failures and HTTP 5xx. Explicit 429 and
+    other 4xx responses are never routed around. Every host still uses the same shared
+    one-request-per-1.2s limiter and Retry-After/backoff state.
+    """
+    primary = str(MB_BASE or 'https://musicbrainz.org/ws/2/').rstrip('/') + '/'
+    fallbacks = _mb_fallback_bases()
+    if not fallbacks or not request.full_url.startswith(primary):
+        return _musicbrainz_request_bytes_once(request, timeout=timeout, max_bytes=max_bytes)
+
+    active = _MB_ACTIVE_FALLBACK_BASE[0]
+    if active and time.monotonic() < _MB_ACTIVE_FALLBACK_UNTIL[0] and active in fallbacks:
+        bases = [active, primary] + [base for base in fallbacks if base not in (active, primary)]
+    else:
+        bases = [primary] + [base for base in fallbacks if base != primary]
+
+    last_exc = None
+    for index, base in enumerate(bases):
+        candidate = request if base == primary else _mb_rebase_request(request, primary, base)
+        if candidate is None:
+            continue
+        try:
+            payload = _musicbrainz_request_bytes_once(candidate, timeout=timeout, max_bytes=max_bytes)
+            if base == primary:
+                if _MB_ACTIVE_FALLBACK_BASE[0]:
+                    print('[MusicBrainz][fallback] endpoint principale ripristinato; '
+                          'torno a musicbrainz.org.', file=sys.stderr, flush=True)
+                _MB_ACTIVE_FALLBACK_BASE[0] = ''
+                _MB_ACTIVE_FALLBACK_UNTIL[0] = 0.0
+                _MB_FALLBACK_LAST_NOTICE[0] = ''
+            else:
+                if _MB_ACTIVE_FALLBACK_BASE[0] != base:
+                    host = urllib.parse.urlsplit(base).hostname or base
+                    failure = str(last_exc or 'errore transitorio')[:180]
+                    print(f'[MusicBrainz][fallback] endpoint principale non disponibile ({failure}); '
+                          f'uso {host} per le prossime 10 min. Rate limit condiviso e invariato.',
+                          file=sys.stderr, flush=True)
+                _MB_ACTIVE_FALLBACK_BASE[0] = base
+                _MB_ACTIVE_FALLBACK_UNTIL[0] = time.monotonic() + _MB_FALLBACK_STICKY_SECONDS
+                _MB_FALLBACK_LAST_NOTICE[0] = str(last_exc or '')[:180]
+            return payload
+        except Exception as exc:
+            last_exc = exc
+            if index + 1 >= len(bases) or not _mb_fallback_eligible(exc):
+                raise
+            next_base = bases[index + 1]
+            next_host = urllib.parse.urlsplit(next_base).hostname or next_base
+            source_host = urllib.parse.urlsplit(base).hostname or base
+            print(f'[MusicBrainz][fallback] {source_host} non disponibile ({str(exc)[:150]}); '
+                  f'tento {next_host}.', file=sys.stderr, flush=True)
+    if last_exc is not None:
+        raise last_exc
+    return _musicbrainz_request_bytes_once(request, timeout=timeout, max_bytes=max_bytes)
 
 
 def _mb_get(path, **params):
@@ -15767,6 +18510,80 @@ def _album_title_keys(value: str):
         if phonetic:
             keys.add(norm_bare(album_base(phonetic)))
     return {k for k in keys if k and len(k) >= 2}
+
+
+def _album_folder_title_matches_tagged_title(folder_title, tagged_title, folder_artist=''):
+    """Accept safe directory-label variants without fuzzy matching.
+
+    Navidrome groups by embedded ALBUM tags; paths may append soundtrack labels,
+    catalog numbers, year markers or duplicate the artist slug.
+    """
+    folder_raw = unicodedata.normalize('NFKC', str(folder_title or '')).strip()
+    tagged_raw = unicodedata.normalize('NFKC', str(tagged_title or '')).strip()
+    if not folder_raw or not tagged_raw:
+        return False
+
+    def variants(value, is_folder=False):
+        raw = value
+        if is_folder:
+            raw = re.sub(
+                r'\s*[\(\[]\s*(?:FLAC|MP3|M4A|AAC|WAV|OGG|OPUS|320(?:KBPS)?|LOSSLESS)\s*[\)\]]\s*$',
+                '', raw, flags=re.I)
+            # Catalog identifiers found on physical/game soundtrack folder names:
+            # [PICA-2006], [WPCL-233~4], (L100-C), etc.
+            raw = re.sub(
+                r'\s*[\(\[]\s*(?:[A-Z]{2,8}[- ]?\d{2,6}(?:[~–-]\d{1,3})?|L\d{2,4}-[A-Z](?:-[A-Z])?)\s*[\)\]]',
+                ' ', raw, flags=re.I)
+            raw = re.sub(r'[_-]+', ' ', raw)
+            # "Soundtrack, Volume 3" is a directory annotation, not a different release title.
+            raw = re.sub(
+                r'\b(?:original\s+|game\s+)?soundtrack\s*[, :–-]*\s*volume\s*(\d{1,2})\b',
+                r'vol \1', raw, flags=re.I)
+            raw = re.sub(r'\bvol(?:ume)?\s*[_ .-]*(\d{1,2})\b', r'vol \1', raw, flags=re.I)
+            # Remove a leading year often used by scene-style directory names.
+            raw = re.sub(r'^\s*(?:19|20)\d{2}\s+', '', raw)
+            artist_key = norm_bare(str(folder_artist or ''))
+            raw_key = norm_bare(raw)
+            if artist_key and raw_key.startswith(artist_key + ' '):
+                # Preserve the original spacing as much as possible; comparison is normalized below.
+                raw = re.sub(r'^\s*' + re.escape(str(folder_artist).strip()) + r'\s+', '', raw,
+                             flags=re.I)
+                if norm_bare(raw) == raw_key:
+                    # Folder slug may use hyphens/underscores unlike the display artist.
+                    raw = raw_key[len(artist_key):].strip()
+        raw = re.sub(r'\s+', ' ', raw).strip(' ._-')
+        out = {raw} if raw else set()
+        suffixes = (
+            'champions ballad dlc', 'original motion picture soundtrack',
+            'original game soundtrack', 'official game soundtrack',
+            'original soundtrack', 'official soundtrack', 'bonus soundtrack',
+            'soundtrack complete', 'complete soundtrack', 'game soundtrack',
+            'soundtrack', 'ost', 'dlc',
+        )
+        changed = True
+        while changed:
+            changed = False
+            for suffix in suffixes:
+                updated = re.sub(r'\s+' + re.escape(suffix) + r'\s*$', '', raw,
+                                 flags=re.I).strip(' ._-')
+                if updated and updated != raw:
+                    raw = updated
+                    out.add(raw)
+                    changed = True
+                    break
+            if is_folder:
+                updated = re.sub(r'\s+(?:19|20)\d{2}(?:\d{2})?\s*$', '', raw).strip(' ._-')
+                if updated and updated != raw:
+                    raw = updated
+                    out.add(raw)
+                    changed = True
+        return out
+
+    folder_keys = set().union(*(
+        _album_title_keys(v) for v in variants(folder_raw, True)))
+    tagged_keys = set().union(*(
+        _album_title_keys(v) for v in variants(tagged_raw, False)))
+    return bool(folder_keys and tagged_keys and folder_keys.intersection(tagged_keys))
 
 
 _ALBUM_DISC_SUFFIX_RE = re.compile(
@@ -16370,9 +19187,10 @@ def _album_candidate_pairs(albums):
 
 
 def _cleanup_standalone_album_reports():
-    """Rimuove i sidecar diagnostici delle vecchie versioni dopo aver consolidato i report in e2m."""
+    """Rimuove i vecchi report sidecar già incorporati nel log giornaliero e2m."""
     removed = 0
-    for pattern in ('album_db_diagnostics_*.txt', 'album_cross_folder_review_*.txt'):
+    for pattern in ('album_db_diagnostics_*.txt', 'album_cross_folder_review_*.txt',
+                    'spotify_proxy_sync_*.txt'):
         for report_path in LOG_DIR.glob(pattern):
             try:
                 report_path.unlink(missing_ok=True)
@@ -16381,7 +19199,7 @@ def _cleanup_standalone_album_reports():
                 print(f'[warn] impossibile eliminare il vecchio report autonomo {report_path}: {e}',
                       file=sys.stderr)
     if removed:
-        print(f'[i] rimossi {removed} vecchi report album autonomi; conservarli solo nei log e2m')
+        print(f'[i] rimossi {removed} vecchi report autonomi già incorporati nei log e2m')
     return removed
 
 
@@ -16390,7 +19208,7 @@ _NAVIDROME_DUPLICATE_REPAIR_CACHE = SCRIPT_DIR / '.navidrome_duplicate_album_rep
 
 
 def _duplicate_album_group_signature(group_key, files, tags):
-    payload = {'version': 4, 'group': str(group_key), 'files': []}
+    payload = {'version': 5, 'group': str(group_key), 'files': []}
     for f, tag in zip(files, tags):
         try:
             st = f.stat()
@@ -18192,8 +21010,6 @@ def _split_artist_tag_if_known(value, known_names, context_names=None):
         return result
     if forced_split and reliable and result:
         return result
-    if not forced_split and recognized < 2:
-        return None
     return None
 
 
@@ -18421,6 +21237,10 @@ def explain_row(by_full, by_artist, by_strict, path_qual, artist, album, title):
     for row in trace:
         stage, path, alb, qual, spec, art, *rest = row   # stage 3/4: 7 campi (rank)
         rk = str(rest[0]) if rest else ''
+        if stage == 'artist-tag-reject':
+            print(f"{stage:24s} {'':>3s} {'':>4s} {'':>4s} {'':>3s} {'':>2s}  "
+                  f"{Path(path).name} [ARTIST tag: {rk}; non coincide con l'artista richiesto]")
+            continue
         if alb == '' and qual == '':
             print(f"{stage:24s} {'':>3s} {'':>4s} {'':>4s} {'':>3s} {'':>2s}  {path}")
         else:
@@ -18442,40 +21262,41 @@ _ARTWORK_KNOWN_STEMS = {
 
 
 def _artwork_cache_load():
-    """Carica la cache artwork v10 con cursori di ripresa per album e artisti."""
+    """Load artwork cache v11; retry old negative album results after the identity fixes."""
     try:
         value = json.loads(ARTWORK_CACHE.read_text(encoding='utf-8'))
         if isinstance(value, dict) and isinstance(value.get('not_found'), dict):
             version = int(value.get('version') or 0)
-            if version == 10:
+            if version == 11:
                 value.setdefault('verified', {})
                 value.setdefault('pending_cursor', '')
                 value.setdefault('artist_not_found', {})
                 value.setdefault('artist_pending_cursor', '')
                 return value
-            if version in (7, 8, 9):
-                # La ricerca CAA ora recupera anche tag artista con piccoli refusi:
-                # riprova una volta gli album precedentemente in cache negativa.
+            if version in (7, 8, 9, 10):
+                # Album-level path identity and the provider retry strategy changed;
+                # clear only album negative results. Keep successful cover verifications
+                # and artist caches so the next run focuses on the missing albums.
                 return {
-                    'version': 10,
+                    'version': 11,
                     'not_found': {},
                     'verified': dict(value.get('verified') or {}),
-                    'pending_cursor': str(value.get('pending_cursor') or ''),
+                    'pending_cursor': '',
                     'artist_not_found': dict(value.get('artist_not_found') or {}),
                     'artist_pending_cursor': str(value.get('artist_pending_cursor') or ''),
                 }
             if version in (3, 4, 5, 6):
                 return {
-                    'version': 10,
+                    'version': 11,
                     'not_found': {},
                     'verified': dict(value.get('verified') or {}),
-                    'pending_cursor': str(value.get('pending_cursor') or ''),
+                    'pending_cursor': '',
                     'artist_not_found': {},
                     'artist_pending_cursor': '',
                 }
     except (OSError, ValueError, TypeError):
         pass
-    return {'version': 10, 'not_found': {}, 'verified': {}, 'pending_cursor': '',
+    return {'version': 11, 'not_found': {}, 'verified': {}, 'pending_cursor': '',
             'artist_not_found': {}, 'artist_pending_cursor': ''}
 
 
@@ -18491,21 +21312,25 @@ def _artwork_cache_key(artist, album):
 
 
 def _select_artwork_candidate_batch(candidates, limit, cursor_key=''):
-    """Select a circular batch; resume after the last queried or deferred item."""
+    """Select a circular batch, honoring each candidate's explicit priority first."""
     candidates = list(candidates or [])
     if not candidates:
         return []
     limit = max(0, int(limit or 0))
-    start_index = 0
-    if cursor_key:
-        previous_index = next((i for i, row in enumerate(candidates)
+    buckets = {}
+    for row in candidates:
+        priority = int(row.get('selection_priority', 0) or 0)
+        buckets.setdefault(priority, []).append(row)
+    ordered = []
+    for priority in sorted(buckets):
+        group = buckets[priority]
+        previous_index = next((i for i, row in enumerate(group)
                                if (row.get('cursor_key') or row.get('key')) == cursor_key), None)
         if previous_index is not None:
-            start_index = (previous_index + 1) % len(candidates)
-    # Respect the cursor even when the whole queue fits in one run (or limit=0).
-    # Otherwise a single mid-batch outage repeatedly starves everything after it.
-    count = len(candidates) if limit == 0 else min(limit, len(candidates))
-    return [candidates[(start_index + offset) % len(candidates)] for offset in range(count)]
+            group = group[previous_index + 1:] + group[:previous_index + 1]
+        ordered.extend(group)
+    count = len(ordered) if limit == 0 else min(limit, len(ordered))
+    return ordered[:count]
 
 
 def _album_art_directory(track_path):
@@ -18583,11 +21408,19 @@ def _artwork_score(query_artist, query_album, result_artist, result_album):
 
 
 def _safe_artwork_url(url, allowed_suffixes):
+    """Accept HTTPS URLs only from the provider's exact domain or its subdomains."""
     try:
-        parsed = urllib.parse.urlsplit(str(url or ''))
-        host = (parsed.hostname or '').casefold()
-        return parsed.scheme == 'https' and any(host.endswith(suffix) for suffix in allowed_suffixes)
-    except ValueError:
+        parsed = urllib.parse.urlsplit(str(url or '').strip())
+        host = (parsed.hostname or '').casefold().rstrip('.')
+        if (parsed.scheme != 'https' or not host or parsed.username or parsed.password or
+                parsed.port not in (None, 443)):
+            return False
+        for domain in allowed_suffixes or ():
+            root = str(domain or '').casefold().strip().lstrip('.').rstrip('.')
+            if root and (host == root or host.endswith('.' + root)):
+                return True
+        return False
+    except (ValueError, TypeError):
         return False
 
 
@@ -18899,10 +21732,18 @@ def _theaudiodb_artwork_urls(artist, album, timeout):
     return list(dict.fromkeys(url for _score, url in ranked[:4])), True
 
 
+_WIKIMEDIA_LAST_REQUEST = 0.0
+
+
 def _wikimedia_commons_artwork_urls(artist, album, timeout):
-    """Search Wikimedia Commons file names conservatively for album-cover images."""
+    """Search Wikimedia Commons conservatively and respect its public API request pacing."""
+    global _WIKIMEDIA_LAST_REQUEST
     if _artwork_provider_disabled('wikimedia_commons'):
         return [], False
+    wait = 1.1 - (time.monotonic() - _WIKIMEDIA_LAST_REQUEST)
+    if wait > 0:
+        time.sleep(wait)
+    _WIKIMEDIA_LAST_REQUEST = time.monotonic()
     query = f'"{artist}" "{album}" (cover OR front)' 
     params = urllib.parse.urlencode({
         'action': 'query', 'format': 'json', 'formatversion': 2,
@@ -19341,14 +22182,25 @@ def _reuse_bilingual_artist_artwork(targets, alias_sources, artwork_paths_by_dir
 
 
 def _read_artwork_image(url, timeout, min_bytes, max_bytes, provider_hint=None):
-    """Scarica solo JPG/PNG/WEBP validi e limitati; la sostituzione locale e' decisa dal chiamante."""
-    is_caa = str(url).startswith(('https://coverartarchive.org/release/',
-                                         'https://coverartarchive.org/release-group/'))
-    google_result = provider_hint == 'google_images'
-    if not (is_caa or _safe_artwork_url(url, ('.mzstatic.com', '.dzcdn.net')) or
-            (google_result and _safe_public_https_image_url(url))):
-        return None
+    """Download a bounded image only from the HTTPS domains owned by its declared provider."""
     provider = provider_hint or _artwork_provider_for_url(url)
+    provider_domains = {
+        'itunes': ('mzstatic.com',),
+        'deezer': ('dzcdn.net',),
+        'theaudiodb': ('theaudiodb.com',),
+        'wikimedia_commons': ('wikimedia.org',),
+    }
+    is_caa = provider == 'coverartarchive' and _safe_artwork_url(
+        url, ('coverartarchive.org',))
+    google_result = provider == 'google_images'
+    allowed = (
+        is_caa or
+        (provider == 'coverartarchive' and _safe_artwork_url(url, ('archive.org',))) or
+        (provider in provider_domains and _safe_artwork_url(url, provider_domains[provider])) or
+        (google_result and _safe_public_https_image_url(url))
+    )
+    if not allowed:
+        return None
     if _artwork_provider_disabled(provider):
         return None
     request = urllib.request.Request(url, headers={
@@ -19358,14 +22210,19 @@ def _read_artwork_image(url, timeout, min_bytes, max_bytes, provider_hint=None):
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             final_url = response.geturl()
-            if is_caa:
-                final_host = (urllib.parse.urlsplit(final_url).hostname or '').casefold()
-                if not (final_host in {'coverartarchive.org', 'archive.org'} or final_host.endswith('.archive.org')):
+            if provider == 'coverartarchive':
+                final_host = (urllib.parse.urlsplit(final_url).hostname or '').casefold().rstrip('.')
+                if not (final_host == 'coverartarchive.org' or
+                        final_host.endswith('.coverartarchive.org') or
+                        final_host == 'archive.org' or final_host.endswith('.archive.org')):
                     return None
-            elif google_result:
+            elif provider == 'google_images':
                 if not _safe_public_https_image_url(final_url):
                     return None
-            elif not _safe_artwork_url(final_url, ('.mzstatic.com', '.dzcdn.net')):
+            elif provider in provider_domains:
+                if not _safe_artwork_url(final_url, provider_domains[provider]):
+                    return None
+            else:
                 return None
             length = response.headers.get('Content-Length')
             if length and int(length) > max_bytes:
@@ -19385,8 +22242,6 @@ def _read_artwork_image(url, timeout, min_bytes, max_bytes, provider_hint=None):
     else:
         return None
     return data, ext
-
-
 
 
 def _artwork_dhash(data=None, path=None, timeout=20):
@@ -19434,9 +22289,7 @@ def _musicbrainz_caa_front_url(mbid, timeout, release_group=False):
     kind = 'release-group' if release_group else 'release'
     try:
         payload = _artwork_json(f'https://coverartarchive.org/{kind}/{mbid}', timeout)
-    except Exception as exc:
-        if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
-            return None
+    except Exception:
         return None
     images = payload.get('images') or []
     candidates = [image for image in images
@@ -19493,44 +22346,13 @@ def _deezer_artwork_catalog_match(artist, album, timeout):
     return best
 
 
-def _spotify_artwork_catalog_match(artist, album, timeout=20):
-    """Spotify is queried for identity metadata only; its images are never downloaded/saved."""
-    if not os.environ.get('SPOTIFY_CLIENT_ID') or not os.environ.get('SPOTIFY_CLIENT_SECRET'):
-        return None
-    try:
-        token = _spotify_catalog_token()
-        market = str(SPOTIFY_LOCAL_PROXY_CONFIG.get('market') or 'IT').upper()
-        query = f'album:"{album}" artist:"{artist}"'
-        items = _spotify_catalog_search(query, market, token)
-    except Exception as exc:
-        print(f'[artwork] Spotify metadata non disponibile per {artist} — {album}: {exc}',
-              file=sys.stderr)
-        return None
-    best = None
-    for item in items:
-        artists = ', '.join(str(a.get('name') or '') for a in item.get('artists', []) if isinstance(a, dict))
-        title = str(item.get('name') or '')
-        score = _artwork_score(artist, album, artists, title)
-        if score is None or score < 0.93:
-            continue
-        candidate = {'provider': 'Spotify metadata', 'score': round(score, 4),
-                     'title': title, 'artist': artists,
-                     'date': str(item.get('release_date') or '')[:10]}
-        if best is None or candidate['score'] > best['score']:
-            best = candidate
-    return best
-
-
 def _artwork_catalog_consensus(artist, album, timeout):
-    """Return independent strong metadata matches from Apple, Deezer and Spotify."""
+    """Return independent metadata matches from free, keyless Apple/iTunes and Deezer."""
     matches = []
     for lookup in (_itunes_artwork_catalog_match, _deezer_artwork_catalog_match):
         result = lookup(artist, album, timeout)
         if result:
             matches.append(result)
-    spotify = _spotify_artwork_catalog_match(artist, album, timeout)
-    if spotify:
-        matches.append(spotify)
     # Deduplicate provider names and require strong individual artist+title score.
     unique = {}
     for match in matches:
@@ -19562,7 +22384,7 @@ def _fetch_corroborated_catalog_artwork(artist, album, timeout, min_bytes, max_b
         had_candidates = had_candidates or bool(urls)
         provider_images = []
         for url in urls[:4]:
-            result = _read_artwork_image(url, timeout, min_bytes, max_bytes)
+            result = _read_artwork_image(url, timeout, min_bytes, max_bytes, provider_hint=provider)
             if not result:
                 continue
             digest = _artwork_dhash(data=result[0], timeout=timeout)
@@ -19595,7 +22417,7 @@ def _fetch_corroborated_catalog_artwork(artist, album, timeout, min_bytes, max_b
 
 
 def _verify_existing_album_artwork(item, cache_entry, timeout, min_bytes, max_bytes,
-                                   similarity_bits=8):
+                                   similarity_bits=8, musicbrainz_timeout=None):
     """Verify current art with exact CAA identity and two-provider visual corroboration.
 
     Exact MusicBrainz release front art is authoritative for that edition. For release-
@@ -19624,19 +22446,20 @@ def _verify_existing_album_artwork(item, cache_entry, timeout, min_bytes, max_by
     network_snapshot = _artwork_failure_snapshot()
     mbid, rgid = item.get('mbid', ''), item.get('rgid', '')
     exact_release = bool(mbid)
-    candidate_url = _musicbrainz_caa_front_url(mbid, timeout, release_group=False) if mbid else None
+    mb_timeout = int(musicbrainz_timeout or MISSING_ARTWORK_CONFIG.get('musicbrainz_timeout', 60) or timeout)
+    candidate_url = _musicbrainz_caa_front_url(mbid, mb_timeout, release_group=False) if mbid else None
     source_label = 'MusicBrainz release esatta'
     if not candidate_url and rgid:
-        candidate_url = _musicbrainz_caa_front_url(rgid, timeout, release_group=True)
+        candidate_url = _musicbrainz_caa_front_url(rgid, mb_timeout, release_group=True)
         source_label = 'MusicBrainz release-group'
         exact_release = False
     if not candidate_url and not mbid and not rgid:
-        urls, _ok = _musicbrainz_artwork_urls(item['artist'], item['album'], timeout)
+        urls, _ok = _musicbrainz_artwork_urls(item['artist'], item['album'], mb_timeout)
         candidate_url = urls[0] if urls else None
         source_label = 'MusicBrainz release-group search'
         exact_release = False
 
-    candidate = (_read_artwork_image(candidate_url, timeout, min_bytes, max_bytes)
+    candidate = (_read_artwork_image(candidate_url, mb_timeout, min_bytes, max_bytes)
                  if candidate_url else None)
     caa_unavailable = _artwork_provider_disabled('coverartarchive')
     candidate_hash = _artwork_dhash(data=candidate[0], timeout=timeout) if candidate else None
@@ -20156,6 +22979,61 @@ def _load_artwork_album_groups():
     return groups, art_stems_by_dir, art_paths_by_dir
 
 
+def _artwork_track_matches_folder_identity(track, tags=None):
+    """Validate album-level identity; ARTIST is a per-track credit, not album identity."""
+    track = Path(track)
+    tags = tags if isinstance(tags, dict) else probe(track)
+    album_dir = _album_art_directory(track)
+    if album_dir is None:
+        return True, ''
+
+    folder_artist = str(album_dir.parent.name or '').strip()
+    folder_album = str(album_dir.name or '').strip()
+    tagged_album = str(tags.get('album') or '').strip()
+    if tagged_album and folder_album:
+        if not _album_folder_title_matches_tagged_title(
+                folder_album, tagged_album, folder_artist=folder_artist):
+            return False, f"ALBUM={tagged_album!r} non corrisponde alla cartella {folder_album!r}"
+
+    generic_artist_keys = {'various artists', 'various', 'soundtrack', 'ost', 'unknown artist'}
+    if _spotify_proxy_norm(folder_artist) in generic_artist_keys:
+        return True, ''
+
+    # ALBUMARTIST(S) is the correct release-level credit. Never use ARTIST/ARTISTS
+    # to veto an album cover: soundtrack tracks commonly credit composers, performers,
+    # guests and remixers while sharing a different ALBUMARTIST.
+    album_artist_values = [str(tags.get(field) or '').strip() for field in
+                           ('albumartist', 'album_artist', 'albumartists', 'album_artists')]
+    album_artist_values = [value for value in dict.fromkeys(album_artist_values) if value]
+    if not album_artist_values:
+        # If no album-level credit exists, a matching ALBUM title and the album directory
+        # are sufficient evidence. A track artist mismatch is not a contradiction.
+        return True, ''
+
+    generic_album_credits = {
+        'various artists', 'various', 'soundtrack', 'original soundtrack',
+        'video game soundtrack', 'game soundtrack', 'ost', 'unknown artist',
+    }
+    folder_artist_keys = _spotify_proxy_artist_keys(folder_artist)
+    all_album_parts = []
+    has_generic_album_credit = False
+    for album_artist_value in album_artist_values:
+        album_parts = _albumartist_credit_parts(album_artist_value, _LIB_ARTIST_NAME_MAP)
+        all_album_parts.extend(album_parts)
+        for part in album_parts or [album_artist_value]:
+            if _spotify_proxy_norm(part) in generic_album_credits:
+                has_generic_album_credit = True
+            if folder_artist_keys.intersection(_spotify_proxy_artist_keys(part)):
+                return True, ''
+        # Some tags keep an unparsed comma-separated display credit; retain its full identity too.
+        if folder_artist_keys.intersection(_spotify_proxy_artist_keys(album_artist_value)):
+            return True, ''
+    if has_generic_album_credit or not all_album_parts:
+        return True, ''
+    return False, (f"ALBUMARTIST={'; '.join(album_artist_values)!r} non corrisponde "
+                   f"alla cartella artista {folder_artist!r}")
+
+
 def run_missing_album_artwork(dry_run=False):
     """Recupera/aggiorna solo cover assenti o piccole, poi le incorpora dove serve.
 
@@ -20176,11 +23054,33 @@ def run_missing_album_artwork(dry_run=False):
         return {'downloaded': 0, 'embedded': 0, 'missing': 0, 'attempted': 0}
 
     groups, artwork_stems_by_dir, artwork_paths_by_dir = _load_artwork_album_groups()
+    # Validate each audio file independently: a stray track in a correctly named album folder
+    # must not receive that album's downloaded/embedded cover.
+    identity_checked_groups = {}
+    rejected_artwork_tracks = 0
+    for album_dir, album_tracks in groups.items():
+        accepted_tracks = []
+        for track in album_tracks:
+            try:
+                matches_folder, reason = _artwork_track_matches_folder_identity(track, probe(track))
+            except Exception as exc:
+                matches_folder, reason = False, f'errore verifica tag: {type(exc).__name__}: {exc}'
+            if matches_folder:
+                accepted_tracks.append(track)
+            else:
+                rejected_artwork_tracks += 1
+                print(f'[artwork][skip] {track}: {reason}', file=sys.stderr)
+        if accepted_tracks:
+            identity_checked_groups[album_dir] = accepted_tracks
+    groups = identity_checked_groups
+    if rejected_artwork_tracks:
+        print(f'[artwork] escluse {rejected_artwork_tracks} tracce con identità album/artista discordante')
     cache = _artwork_cache_load()
     negative = cache.setdefault('not_found', {})
     artist_negative = cache.setdefault('artist_not_found', {})
     now = int(time.time())
     timeout = int(cfg['request_timeout'])
+    musicbrainz_timeout = int(cfg.get('musicbrainz_timeout', 60))
     threshold = max(1, int(cfg.get('min_existing_cover_bytes', 32768)))
     # min_existing_cover_bytes decides whether to replace a LOCAL image only. Applying
     # it to downloads rejected valid small CAA fronts and compact catalog images.
@@ -20208,8 +23108,18 @@ def run_missing_album_artwork(dry_run=False):
             continue
         tags = probe(tracks[0])
         album_name = (tags.get('album') or '').strip() or album_dir.name
-        artist_name = (tags.get('albumartist') or tags.get('album_artist') or
-                       tags.get('artist') or '').strip() or album_dir.parent.name
+        artist_name = ''
+        for field in ('albumartist', 'album_artist', 'albumartists', 'album_artists'):
+            candidate_artist = str(tags.get(field) or '').strip()
+            if candidate_artist and _spotify_proxy_norm(candidate_artist) not in {
+                    'various artists', 'various', 'soundtrack', 'original soundtrack',
+                    'video game soundtrack', 'game soundtrack', 'ost', 'unknown artist'}:
+                artist_name = candidate_artist
+                break
+        if not artist_name:
+            # Artwork is album-level. When ALBUMARTIST is absent/generic, use the library's
+            # artist folder instead of the first track's ARTIST (composer/guest credit).
+            artist_name = album_dir.parent.name
         if not album_name or not artist_name:
             continue
 
@@ -20318,12 +23228,18 @@ def run_missing_album_artwork(dry_run=False):
                       file=sys.stderr)
             continue
 
+        album_type_values = [probe(track).get('musicbrainz_albumtype') or '' for track in tracks]
+        album_type_value = _select_album_type(album_type_values)
+        album_type_needs_repair = _album_type_tags_need_repair(album_type_values)
         candidates.append({
             'dir': album_dir, 'tracks': tracks, 'artist': artist_name,
             'album': album_name, 'key': key,
             'cursor_key': f'{album_dir.relative_to(LIBRARY_ROOT)}\t{key}',
             'mbid': '', 'rgid': '', 'replace_cover': local_cover,
             'embedded_unknown': embedded_unknown_for_album,
+            'type_missing': not bool(album_type_value),
+            'type_needs_repair': bool(album_type_needs_repair),
+            'selection_priority': 0 if album_type_needs_repair else 1,
         })
 
         tags_mbid = str(tags.get('musicbrainz_albumid') or '').strip()
@@ -20368,11 +23284,16 @@ def run_missing_album_artwork(dry_run=False):
     artist_selected = _select_artwork_candidate_batch(
         artist_pending, artist_limit, str(cache.get('artist_pending_cursor') or ''))
 
+    missing_type_candidates = sum(1 for item in candidates if item.get('type_missing'))
+    type_repair_candidates = sum(1 for item in candidates if item.get('type_needs_repair'))
+    selected_type_repair = sum(1 for item in selected if item.get('type_needs_repair'))
     print(f'[artwork] album/cartelle audio: {len(groups)} | cover sane saltate: {healthy_existing} | '
           f'senza cover o sotto {threshold // 1024} KiB: {len(candidates) + negative_skipped} | '
-          f'query da fare questa run: {len(selected)} | cover embedded sane estratte: {len(embed_jobs)} | '
-          f'no-result in cache: {negative_skipped} | embedded non verificabile: {embedded_unknown}',
-          flush=True)
+          f'query da fare questa run: {len(selected)} | priorità tipo mancante/incoerente: '
+          f'{selected_type_repair}/{type_repair_candidates} selezionate/candidate '
+          f'(assenti: {missing_type_candidates}) | '
+          f'cover embedded sane estratte: {len(embed_jobs)} | no-result in cache: {negative_skipped} | '
+          f'embedded non verificabile: {embedded_unknown}', flush=True)
 
     if dry_run:
         for item in selected[:20]:
@@ -20416,7 +23337,8 @@ def run_missing_album_artwork(dry_run=False):
         result = _verify_existing_album_artwork(
             item, verified_cache.get(item['verify_key']), timeout,
             int(cfg['min_image_bytes']), max_bytes,
-            similarity_bits=int(cfg.get('verification_similarity_bits', 8)))
+            similarity_bits=int(cfg.get('verification_similarity_bits', 8)),
+            musicbrainz_timeout=musicbrainz_timeout)
         verification_checked += 1
         status = result.get('status')
         record = {'fingerprint': result.get('fingerprint', ''), 'checked_at': now,
@@ -20498,11 +23420,11 @@ def run_missing_album_artwork(dry_run=False):
         group_level_art = False
         if mbid:
             image_result = _read_artwork_image(
-                f'https://coverartarchive.org/release/{mbid}/front-500', timeout, min_bytes, max_bytes)
+                f'https://coverartarchive.org/release/{mbid}/front-500', musicbrainz_timeout, min_bytes, max_bytes)
         if image_result is None and rgid:
             image_result = _read_artwork_image(
                 f'https://coverartarchive.org/release-group/{rgid}/front-500',
-                timeout, min_bytes, max_bytes)
+                musicbrainz_timeout, min_bytes, max_bytes)
             group_level_art = image_result is not None
 
         musicbrainz_ok = True
@@ -20513,10 +23435,10 @@ def run_missing_album_artwork(dry_run=False):
         catalog_art_attempted = False
         if image_result is None and not _artwork_provider_disabled('musicbrainz'):
             mb_candidates, musicbrainz_ok = _musicbrainz_artwork_urls(
-                artist, album, timeout, include_scores=True)
+                artist, album, musicbrainz_timeout, include_scores=True)
             had_candidate_url = had_candidate_url or bool(mb_candidates)
             for url, match_score in mb_candidates:
-                image_result = _read_artwork_image(url, timeout, min_bytes, max_bytes)
+                image_result = _read_artwork_image(url, musicbrainz_timeout, min_bytes, max_bytes)
                 if image_result:
                     fuzzy_musicbrainz_art = True
                     exact_musicbrainz_art = float(match_score) >= 0.96
@@ -20951,15 +23873,18 @@ def main():
     ap.add_argument('--sync-proxy-favorites', action='store_true',
                     help='ricalcola liked.m3u dai brani preferiti di Navidrome; preview predefinita, --apply scrive')
     ap.add_argument('--sync-spotify-proxy-config', action='store_true',
-                    help='confronta gli album della libreria con il catalogo Spotify; dry-run predefinito, '
-                         '--apply aggiorna solo SPOTIFY_LOCAL_PROXY.auto_albums')
+                    help='confronta i file Navidrome non supportati con le tracce negli export Exportify; --apply aggiorna auto_tracks senza Spotify API' )
     ap.add_argument('--proxy-limit', type=int, default=0, metavar='N',
-                    help='limita a N album nuovi da interrogare per --sync-spotify-proxy-config; 0 = tutti')
+                    help='limita a N file audio locali da confrontare con gli export Exportify; 0 = tutti' )
     ap.add_argument('--proxy-force-refresh', action='store_true',
-                    help='ignora la cache Spotify e ripete le query catalogo')
+                    help='legacy: accettato per compatibilità; non ha effetto sul confronto Exportify' )
     ap.add_argument('--proxy-report', metavar='FILE',
-                    help='percorso report per --sync-spotify-proxy-config (default: logs/...)')
+                    help='legacy: ignorato; il report proxy viene incorporato solo nel log e2m')
     ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--metadata-exhaustive', action='store_true',
+                    help='modalità standalone: aggiorna ORIGINALDATE via MusicBrainz; per i tipi usa prima i tag esistenti, poi MusicBrainz e consenso Deezer+TheAudioDB; --all la include')
+    ap.add_argument('--metadata-max-outage-minutes', type=float, default=15.0, metavar='MIN',
+                    help='con --metadata-exhaustive o --all, mette in pausa solo date_heal dopo MIN minuti senza MusicBrainz (default 15; 0 = retry indefiniti)')
     ap.add_argument('--no-artwork-download', action='store_true',
                     help='salta la ricerca e il download automatico delle copertine album mancanti')
     ap.add_argument('--threshold', type=float, default=0.8,
@@ -21013,8 +23938,9 @@ def main():
     ap.add_argument('--all', action='store_true',
                     help='esegui TUTTE le fasi: diagnosi album DB (fuzzy solo report), fix-owners, '
                          'dedupe, tag/date, album repair, playlist, star-liked, Lidarr sync (incl. saved albums) '
-                         'e proxy Spotify (catalogo + MP3 Local Files). --apply abilita dedupe, Lidarr e proxy; '
-                         'senza --apply i proxy restano in anteprima. --dry-run mantiene le riparazioni tag '
+                         'e proxy Spotify Local Files (tracce mancanti già presenti in Navidrome). --apply abilita dedupe, Lidarr e creazione '
+                         'effettiva dei proxy; senza --apply la fase proxy resta in anteprima. auto_sync=false '
+                         'salta solo il confronto Exportify, non il builder degli album gia configurati. --dry-run mantiene le riparazioni tag '
                          'in anteprima. Se esistono sessioni Exportify salvate scarica anche gli zip, come --fetch')
     ap.add_argument('--sync-only', action='store_true',
                     help='modalità quotidiana leggera: fetch + playlist M3U + fix proprietari + '
@@ -21486,10 +24412,14 @@ def _spotify_proxy_artist_keys(value):
 
 
 def _spotify_proxy_rel_album(rel):
-    """Nome cartella album per Artist/Album/CD1/track.ext o Artist/Album/track.ext."""
+    """Nome album sotto Artist/Album, ignorando sottocartelle interne e dischi."""
+    if len(rel) < 2:
+        return ''
+    # Artist/Album/Disc 1/track.ext
     if len(rel) >= 4 and _DISC_DIR.match(rel[-2]):
         return rel[-3]
-    return rel[-2] if len(rel) >= 2 else ''
+    # Artist/Album/subfolder/track.ext: subfolder is not a separate album.
+    return rel[1] if len(rel) >= 4 else rel[-2]
 
 
 def _spotify_proxy_title(path, tags):
@@ -21499,228 +24429,56 @@ def _spotify_proxy_title(path, tags):
     return title or Path(path).stem
 
 
-_SPOTIFY_CATALOG_TOKEN = None
-_SPOTIFY_CATALOG_TOKEN_UNTIL = 0
+def _spotify_proxy_track_matches_criterion(rel, tags, crit, folder_matched=False):
+    """Per-file identity gate; folder names alone cannot authorize a contradictory track."""
+    tags = tags if isinstance(tags, dict) else {}
+    tagged_album = str(tags.get('album') or '').strip()
+    if tagged_album:
+        target_album_keys = set(crit.get('album_title_keys') or _album_title_keys(crit.get('album') or ''))
+        tagged_album_keys = set(_album_title_keys(tagged_album))
+        if target_album_keys and tagged_album_keys and not target_album_keys.intersection(tagged_album_keys):
+            return False, f"ALBUM={tagged_album!r} non corrisponde a {crit.get('album')!r}"
+
+    track_parts = _track_artist_components(tags, _LIB_ARTIST_NAME_MAP)
+    artist_parts = track_parts
+    credit_field = 'ARTIST/ARTISTS'
+    if not artist_parts:
+        artist_parts = _albumartist_credit_parts(
+            tags.get('albumartist') or tags.get('album_artist') or '', _LIB_ARTIST_NAME_MAP)
+        credit_field = 'ALBUMARTIST'
+    if artist_parts:
+        actual_artist_keys = set()
+        for part in artist_parts:
+            actual_artist_keys.update(_spotify_proxy_artist_keys(part))
+        if not (crit.get('artist_keys') or set()).intersection(actual_artist_keys):
+            return False, f"{credit_field}={', '.join(artist_parts)!r} non corrisponde a {crit.get('artist')!r}"
+        return True, ''
+
+    if folder_matched and rel:
+        folder_artist_keys = _spotify_proxy_artist_keys(rel[0])
+        if (crit.get('artist_keys') or set()).intersection(folder_artist_keys):
+            return True, ''
+    return False, 'nessun credito ARTIST/ARTISTS o ALBUMARTIST verificabile'
 
 
-def _spotify_proxy_items():
-    """Unisce i criteri manuali e automatici, mantenendo prioritari quelli manuali."""
-    out, seen = [], set()
-    for field in ('albums', 'auto_albums'):
-        for item in SPOTIFY_LOCAL_PROXY_CONFIG.get(field, []) or []:
-            artist, album = str(item.get('artist') or '').strip(), str(item.get('album') or '').strip()
-            key = (_spotify_proxy_norm(artist), _spotify_proxy_norm(album))
-            if artist and album and key not in seen:
-                seen.add(key)
-                out.append({'artist': artist, 'album': album, '_source': field})
-    return out
+_SPOTIFY_PROXY_LOOKUP_CACHE = {}
 
 
-def _spotify_catalog_cache_path():
-    return CACHE_DIR / 'spotify_album_catalog_cache.json'
-
-
-def _spotify_catalog_cache_load():
-    try:
-        data = json.loads(_spotify_catalog_cache_path().read_text(encoding='utf-8'))
-        if data.get('version') == 1 and isinstance(data.get('items'), dict):
-            return data['items']
-    except (OSError, ValueError, TypeError):
-        pass
-    return {}
-
-
-def _spotify_catalog_cache_save(cache):
-    path = _spotify_catalog_cache_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + f'.tmp-{os.getpid()}')
-        tmp.write_text(json.dumps({'version': 1, 'items': cache}, ensure_ascii=False,
-                                  separators=(',', ':')), encoding='utf-8')
-        os.replace(tmp, path)
-    except OSError as e:
-        print(f'[warn] cache catalogo Spotify non salvata: {e}', file=sys.stderr)
-
-
-def _spotify_catalog_token():
-    """OAuth client-credentials token per Search API; credenziali solo da ambiente/.env."""
-    global _SPOTIFY_CATALOG_TOKEN, _SPOTIFY_CATALOG_TOKEN_UNTIL
-    if _SPOTIFY_CATALOG_TOKEN and time.time() < _SPOTIFY_CATALOG_TOKEN_UNTIL - 30:
-        return _SPOTIFY_CATALOG_TOKEN
-    client_id = os.environ.get('SPOTIFY_CLIENT_ID', '').strip()
-    client_secret = os.environ.get('SPOTIFY_CLIENT_SECRET', '').strip()
-    if not client_id or not client_secret:
-        raise RuntimeError('mancano SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET nel .env o nell ambiente')
-    basic = base64.b64encode(f'{client_id}:{client_secret}'.encode()).decode('ascii')
-    req = urllib.request.Request(
-        'https://accounts.spotify.com/api/token',
-        data=urllib.parse.urlencode({'grant_type': 'client_credentials'}).encode('ascii'),
-        headers={'Authorization': 'Basic ' + basic,
-                 'Content-Type': 'application/x-www-form-urlencoded'}, method='POST')
-    try:
-        with urllib.request.urlopen(req, timeout=15) as response:
-            data = json.loads(response.read().decode('utf-8'))
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode('utf-8', 'replace')[:240]
-        if 'premium' in detail.casefold() and ('required' in detail.casefold() or 'active' in detail.casefold()):
-            raise RuntimeError('Spotify richiede un abbonamento Premium attivo al proprietario dell’app '
-                               'per le app in Development Mode (regole 2026); nessun JSON aggiornato. '
-                               'Un catalogo interamente in cache può essere esaminato offline.') from e
-        raise RuntimeError(f'Spotify OAuth HTTP {e.code}: {detail}') from e
-    if not data.get('access_token'):
-        raise RuntimeError(f'Spotify OAuth senza access_token: {str(data)[:200]}')
-    _SPOTIFY_CATALOG_TOKEN = data['access_token']
-    _SPOTIFY_CATALOG_TOKEN_UNTIL = time.time() + int(data.get('expires_in') or 3600)
-    return _SPOTIFY_CATALOG_TOKEN
-
-
-def _spotify_catalog_search(query, market, token):
-    url = 'https://api.spotify.com/v1/search?' + urllib.parse.urlencode({
-        'q': query, 'type': 'album', 'market': market, 'limit': 10, 'offset': 0,
-    })
-    last_error = None
-    for attempt in range(5):
-        req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token,
-                                                   'User-Agent': f'exportify-to-m3u/{VERSION}'})
-        try:
-            with urllib.request.urlopen(req, timeout=25) as response:
-                payload = json.loads(response.read().decode('utf-8'))
-            items = payload.get('albums', {}).get('items', []) or []
-            time.sleep(0.2)  # evitare burst di richieste al catalogo nei primi scan
-            return items
-        except urllib.error.HTTPError as e:
-            if e.code == 401 and attempt == 0:
-                global _SPOTIFY_CATALOG_TOKEN, _SPOTIFY_CATALOG_TOKEN_UNTIL
-                _SPOTIFY_CATALOG_TOKEN = None
-                _SPOTIFY_CATALOG_TOKEN_UNTIL = 0
-                token = _spotify_catalog_token()
-                last_error = 'token scaduto, rinnovato'
-            elif e.code == 429:
-                try:
-                    wait = int(e.headers.get('Retry-After') or 2)
-                except (TypeError, ValueError):
-                    wait = 2
-                if wait > 120:
-                    raise RuntimeError(f'Spotify rate limit: Retry-After={wait}s, fermo per prudenza') from e
-                time.sleep(max(1, wait))
-                last_error = f'HTTP 429, atteso {wait}s'
-            elif e.code in (500, 502, 503, 504):
-                last_error = f'HTTP {e.code}'
-                if attempt < 4:
-                    time.sleep(2 ** attempt)
-            else:
-                detail = e.read().decode('utf-8', 'replace')[:240]
-                if 'premium' in detail.casefold() and ('required' in detail.casefold() or 'active' in detail.casefold()):
-                    raise RuntimeError('Spotify richiede un abbonamento Premium attivo al proprietario dell’app '
-                                       'per le app in Development Mode (regole 2026); nessun JSON aggiornato. '
-                                       'Un catalogo interamente in cache può essere esaminato offline.') from e
-                raise RuntimeError(f'Spotify Search API HTTP {e.code}: {detail}') from e
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
-            last_error = f'{type(e).__name__}: {e}'
-            if attempt < 4:
-                time.sleep(2 ** attempt)
-    raise RuntimeError(f'Spotify Search API non disponibile dopo i retry: {last_error}')
-
-
-def _proxy_similarity(left, right):
-    left, right = _spotify_proxy_norm(left), _spotify_proxy_norm(right)
-    if not left or not right:
-        return 0.0
-    if left == right:
-        return 1.0
-    seq = difflib.SequenceMatcher(None, left, right).ratio()
-    lt, rt = set(left.split()), set(right.split())
-    token = len(lt & rt) / max(len(lt), len(rt)) if lt and rt else 0.0
-    return max(seq, token)
-
-
-def _proxy_query_variants(artist, album):
-    """Query originali e al massimo una query con alias/romanizzazione/traduzione nota."""
-    raw = (artist, album)
-    variants = [raw]
-    alts = []
-    for value in raw:
-        preferred = _preferred_name(value)
-        if not preferred:
-            preferred = _auto_translation_phonetic(value)
-        alts.append(preferred or value)
-    if tuple(alts) != raw:
-        variants.append(tuple(alts))
-    # Search is tolerant but the third, unquoted query catches localized / mixed-script cases.
-    if len(variants) == 1:
-        roman = tuple(_auto_translation_phonetic(x) or x for x in raw)
-        if roman != raw:
-            variants.append(roman)
-    queries, seen = [], set()
-    for a, b in variants:
-        q = f'artist:"{a}" album:"{b}"'
-        if q not in seen:
-            seen.add(q)
-            queries.append(q)
-    loose = f'{artist} {album}'.strip()
-    if loose and loose not in seen:
-        queries.append(loose)
-    return queries[:3]
-
-
-def _score_spotify_album_candidate(artist, album, item):
-    target_artist_keys = _spotify_proxy_artist_keys(artist)
-    # Prefer English/official/local aliases and the phonetic fallback for album names.
-    target_album_keys = {_spotify_proxy_norm(album)}
-    preferred = _preferred_name(album)
-    if preferred:
-        target_album_keys.add(_spotify_proxy_norm(preferred))
-    roman = _auto_translation_phonetic(album)
-    if roman:
-        target_album_keys.add(_spotify_proxy_norm(roman))
-    candidate_artists = [str(a.get('name') or '') for a in item.get('artists', [])]
-    artist_score = max((_proxy_similarity(a, k) for a in candidate_artists
-                        for k in target_artist_keys), default=0.0)
-    album_score = max((_proxy_similarity(item.get('name', ''), k) for k in target_album_keys), default=0.0)
-    combined = 0.58 * album_score + 0.42 * artist_score
-    external_url = (item.get('external_urls') or {}).get('spotify', '')
-    return {
-        'name': str(item.get('name') or ''), 'artists': candidate_artists,
-        'album_score': round(album_score, 3), 'artist_score': round(artist_score, 3),
-        'score': round(combined, 3), 'release_date': str(item.get('release_date') or ''),
-        'url': external_url,
-    }
-
-
-def _classify_spotify_candidates(candidates):
-    """Solo match forti = presente; vicini incerti = review, mai auto-proxy."""
-    candidates.sort(key=lambda x: (x['score'], x['album_score'], x['artist_score']), reverse=True)
-    if not candidates:
-        return 'not_found', []
-    if any((c['album_score'] >= 0.92 and c['artist_score'] >= 0.82) or
-           (c['album_score'] >= 0.97 and c['artist_score'] >= 0.72) for c in candidates):
-        return 'found', candidates[:3]
-    if any(c['album_score'] >= 0.72 and c['artist_score'] >= 0.48 for c in candidates):
-        return 'review', candidates[:5]
-    # Un album dal titolo quasi identico ma con artista molto diverso merita verifica manuale.
-    if any(c['album_score'] >= 0.88 for c in candidates):
-        return 'review', candidates[:5]
-    return 'not_found', candidates[:3]
-
-
-def _scan_library_album_folders(root):
-    """Un record per cartella artista/album, contando i file audio senza leggere ogni tag."""
-    rels = _walk_audio(root, INDEX_EXT)
-    albums = {}
-    for rel in rels:
-        if len(rel) < 2:
+def _spotify_exportify_items_match(title, artist_parts, items):
+    target_titles = set(_title_match_keys(title))
+    target_artists = set().union(*(_spotify_proxy_artist_keys(x) for x in artist_parts)) if artist_parts else set()
+    if not target_titles or not target_artists:
+        return False
+    for item in items:
+        if not isinstance(item, dict):
             continue
-        artist = str(rel[0]).strip()
-        album = str(_spotify_proxy_rel_album(rel) or '').strip()
-        if not artist or not album or artist.startswith('.'):
+        remote_titles = set(_title_match_keys(item.get('name')))
+        if not target_titles.intersection(remote_titles):
             continue
-        key = (_spotify_proxy_norm(artist), _spotify_proxy_norm(album))
-        if not key[0] or not key[1]:
-            continue
-        row = albums.setdefault(key, {'artist': artist, 'album': album, 'tracks': 0})
-        row['tracks'] += 1
-    return [albums[k] for k in sorted(albums)]
-
+        remote_artists = set().union(*(_spotify_proxy_artist_keys(x) for x in (item.get('artists') or [])))
+        if target_artists.intersection(remote_artists):
+            return True
+    return False
 
 def _atomic_write_json(path, value):
     path = Path(path)
@@ -21730,280 +24488,592 @@ def _atomic_write_json(path, value):
     os.replace(tmp, path)
 
 
-def run_sync_spotify_proxy_config(dry_run=True, apply=False, library_root=None,
-                                  limit=0, force_refresh=False, report_path=None):
-    """Confronta gli album disco con Spotify Search e propone/aggiorna auto_albums.
+def _navidrome_proxy_music_mounts(root):
+    """Return (container_prefix, host_root) pairs for Navidrome music bind mounts.
 
-    Nessuna modifica al JSON live senza apply=True. Se anche un solo controllo fallisce, non
-    sostituisce l'elenco automatico: un timeout non deve sembrare una prova di assenza dal catalogo.
+    Docker inspect is the authoritative multi-library mapping. ND_MUSIC_ROOT and the
+    explicit ND_MUSIC_ROOTS override keep resolution possible without Docker access.
+    ND_MUSIC_ROOTS syntax: /music=/mnt/red1/MUSICA;/music3=/mnt/other/MUSICA
+    """
+    pairs = []
+
+    def add(prefix, host):
+        prefix = str(prefix or '').strip().rstrip('/')
+        host_raw = str(host or '').strip()
+        if not prefix.startswith('/') or not host_raw:
+            return
+        host = Path(host_raw).expanduser()
+        try:
+            host = host.resolve()
+        except (OSError, RuntimeError):
+            return
+        if not host.is_dir() or prefix == '/':
+            return
+        pair = (prefix, host)
+        if pair not in pairs:
+            pairs.append(pair)
+
+    add(os.environ.get('ND_MUSIC_ROOT') or '/music', root)
+    for item in str(os.environ.get('ND_MUSIC_ROOTS') or '').split(';'):
+        if '=' not in item:
+            continue
+        prefix, host = item.split('=', 1)
+        add(prefix, host)
+
+    try:
+        name = _navidrome_container_name()
+        if name:
+            inspected = _docker('inspect', name)
+            if inspected.returncode == 0:
+                payload = json.loads(inspected.stdout or '[]')
+                mounts = payload[0].get('Mounts', []) if payload else []
+                for mount in mounts:
+                    if str(mount.get('Type') or '').casefold() != 'bind':
+                        continue
+                    destination = str(mount.get('Destination') or '')
+                    # Do not mistake config/cache mounts for music libraries.
+                    leaf = Path(destination).name.casefold()
+                    if leaf not in {'music', 'music2', 'music3', 'media', 'audio', 'library', 'libraries'}:
+                        if not any(token in destination.casefold() for token in ('/music', '/media', '/audio')):
+                            continue
+                    add(destination, mount.get('Source'))
+    except Exception as exc:
+        print(f'[warn] mappatura Docker Navidrome non disponibile: {type(exc).__name__}: {exc}; '
+              'provo ND_MUSIC_ROOT/ND_MUSIC_ROOTS e il filesystem host', file=sys.stderr)
+
+    # Longest destination first, so /music3 wins over /music when both exist.
+    pairs.sort(key=lambda item: len(item[0]), reverse=True)
+    return pairs
+
+
+def _navidrome_proxy_db_tracks(root):
+    """Read the complete indexed audio inventory from Navidrome's DB without stopping it."""
+    if not NAVIDROME_DB.is_file():
+        raise RuntimeError(f'database Navidrome non trovato: {NAVIDROME_DB}')
+    mounts = _navidrome_proxy_music_mounts(root)
+    rows = []
+    with _nd_db(write=False, reason='lettura tracce per proxy Spotify') as con:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'media_file' not in tables:
+            raise RuntimeError('tabella media_file assente nel database Navidrome')
+        mcols = _nd_table_cols(con, 'media_file')
+        if not {'path', 'title'}.issubset(mcols):
+            raise RuntimeError('schema media_file senza colonne path/title')
+        expressions = []
+        aliases = []
+        for col, alias in (
+            ('path', 'path'), ('title', 'title'), ('artist', 'track_artist'),
+            ('artists', 'track_artists'), ('album', 'album'),
+        ):
+            if col in mcols:
+                expressions.append(f'm."{col}" AS "{alias}"')
+                aliases.append(alias)
+        artist_join = ''
+        if 'artist_id' in mcols and 'artist' in tables:
+            artist_cols = _nd_table_cols(con, 'artist')
+            if {'id', 'name'}.issubset(artist_cols):
+                expressions.append('na.name AS joined_track_artist')
+                aliases.append('joined_track_artist')
+                artist_join = ' LEFT JOIN artist na ON m.artist_id = na.id'
+        query = 'SELECT ' + ', '.join(expressions) + ' FROM media_file m' + artist_join
+        if 'missing' in mcols:
+            query += ' WHERE COALESCE(m."missing", 0) = 0'
+        try:
+            raw_rows = con.execute(query).fetchall()
+        except sqlite3.Error as exc:
+            raise RuntimeError(f'lettura media_file fallita: {exc}') from exc
+        for raw in raw_rows:
+            item = dict(zip(aliases, raw))
+            if not str(item.get('path') or '').strip() or not str(item.get('title') or '').strip():
+                continue
+            # Keep raw DB paths here; the catalog scan resolves only unsupported formats.
+            rows.append(item)
+    return rows, mounts
+
+
+def _navidrome_proxy_artist_components(tags, db_row):
+    """Track artist only. Never use folder artist or album artist to authorize a match."""
+    tags = tags if isinstance(tags, dict) else {}
+    tag_parts = _track_artist_components(tags, _LIB_ARTIST_NAME_MAP)
+    if tag_parts:
+        return tag_parts, 'file ARTIST/ARTISTS'
+    db_artist = (db_row.get('track_artist') or db_row.get('track_artists') or
+                 db_row.get('joined_track_artist') or '')
+    db_parts = _clean_artist_tag_components(db_artist, _LIB_ARTIST_NAME_MAP)
+    if db_parts:
+        return db_parts, 'Navidrome media_file.artist'
+    return [], ''
+
+
+def _spotify_proxy_playlist_labels(values):
+    """Normalize report/config playlist references (runtime pairs or persisted strings)."""
+    if values is None:
+        return []
+    if isinstance(values, (str, bytes, dict)):
+        values = [values]
+    elif isinstance(values, tuple) and len(values) == 2 and not any(
+            isinstance(part, (tuple, list, dict, set, frozenset)) for part in values):
+        # A single (user, playlist) pair; report_missing normally supplies a set of pairs.
+        values = [values]
+    elif not isinstance(values, (tuple, list, set, frozenset)):
+        values = [values]
+
+    labels = set()
+    for value in values:
+        if isinstance(value, dict):
+            user = str(value.get('user') or '').strip()
+            playlist = str(value.get('playlist') or value.get('name') or '').strip()
+            label = f'{user}: {playlist}' if user and playlist else (playlist or user)
+        elif isinstance(value, (tuple, list)):
+            parts = [str(x or '').strip() for x in value]
+            parts = [x for x in parts if x]
+            label = f'{parts[0]}: {parts[1]}' if len(parts) >= 2 else (parts[0] if parts else '')
+        else:
+            label = str(value or '').strip()
+        if label:
+            labels.add(label)
+    return sorted(labels, key=str.casefold)
+
+
+def _spotify_proxy_track_identity(item):
+    if not isinstance(item, dict):
+        return ()
+    key = tuple(_spotify_proxy_norm(item.get(field)) for field in ('artist', 'album', 'title'))
+    return key if all(key) else ()
+
+
+def _safe_proxy_manifest_path(output_root, proxy_rel):
+    output_root = Path(output_root).expanduser().resolve()
+    proxy_rel = str(proxy_rel or '').strip()
+    if not proxy_rel:
+        return None
+    try:
+        target = (output_root / proxy_rel).resolve()
+        target.relative_to(output_root)
+        if target.suffix.casefold() != '.mp3':
+            return None
+        return target
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _navidrome_proxy_track_matches(missing_key, candidate_rows):
+    """Find one exact title + track-artist match; ambiguous duplicates are not guessed."""
+    target_artist, target_album, target_title = (str(x or '').strip() for x in missing_key)
+    target_parts = _clean_artist_tag_components(target_artist, _LIB_ARTIST_NAME_MAP) or [target_artist]
+    target_artist_keys = set().union(*(_spotify_proxy_artist_keys(x) for x in target_parts))
+    target_title_keys = set(_title_match_keys(target_title))
+    target_album_keys = set(_album_title_keys(target_album)) if target_album else set()
+    verified = []
+    saw_artist_mismatch = False
+    saw_unreadable = False
+    seen_paths = set()
+    for row in candidate_rows:
+        source = row.get('host_path')
+        if source is None:
+            saw_unreadable = True
+            continue
+        source = Path(source)
+        path_key = os.path.normcase(str(source))
+        if path_key in seen_paths:
+            continue
+        seen_paths.add(path_key)
+        try:
+            tags = probe(source)
+        except Exception:
+            tags = {}
+            saw_unreadable = True
+        source_title = str(tags.get('title') or row.get('title') or '').strip()
+        if not target_title_keys.intersection(_title_match_keys(source_title)):
+            continue
+        source_parts, artist_evidence = _navidrome_proxy_artist_components(tags, row)
+        if not source_parts:
+            saw_unreadable = True
+            continue
+        source_artist_keys = set().union(*(_spotify_proxy_artist_keys(x) for x in source_parts))
+        if not target_artist_keys.intersection(source_artist_keys):
+            saw_artist_mismatch = True
+            continue
+        source_album = str(tags.get('album') or row.get('album') or '').strip()
+        album_equal = bool(target_album_keys and
+                           target_album_keys.intersection(_album_title_keys(source_album)))
+        try:
+            source_stat = source.stat()
+            source_size, source_mtime = source_stat.st_size, source_stat.st_mtime
+        except OSError:
+            saw_unreadable = True
+            continue
+        verified.append({
+            'path': str(source), 'db_path': str(row.get('path') or ''),
+            'source_title': source_title, 'source_artist': ', '.join(source_parts),
+            'source_album': source_album, 'artist_evidence': artist_evidence,
+            'album_equal': album_equal,
+            'source_size': source_size, 'source_mtime': source_mtime,
+        })
+    if len(verified) == 1:
+        return verified[0], 'matched', ''
+    if len(verified) > 1:
+        exact_album = [x for x in verified if x['album_equal']]
+        if len(exact_album) == 1:
+            return exact_album[0], 'matched', ''
+        return None, 'ambiguous', f'{len(verified)} candidati con titolo/artista esatti'
+    if saw_artist_mismatch:
+        return None, 'artist_mismatch', 'titolo presente, ma il credito ARTIST/ARTISTS non corrisponde'
+    if saw_unreadable:
+        return None, 'unverified', 'tag artista assente/non leggibile o percorso non risolto'
+    return None, 'not_in_navidrome', 'nessun file Navidrome con titolo esatto e artista verificato'
+
+
+def _spotify_exportify_track_catalog(exportify_root=None):
+    """Build a positive Spotify-track index from the current extracted Exportify CSVs.
+
+    Exportify exports the user's playlists, not Spotify's complete global catalogue.
+    Therefore this index can prove that a track is present in the fetched Spotify data,
+    but an absent match means only "not present in the fetched exports". The caller must
+    never describe that as a definitive global-catalogue absence.
+    """
+    root = Path(exportify_root or EXPORTIFY_DIR)
+    groups = _collect_user_csv_groups_from_dir(root)
+    items = []
+    stats = {
+        'users': len(groups), 'csv_files': 0, 'valid_csv_files': 0,
+        'spotify_track_rows': 0, 'spotify_local_rows': 0,
+        'non_track_rows': 0, 'rows_missing_metadata': 0,
+        'rows_missing_uri': 0,
+    }
+    errors = []
+
+    for user, files in groups:
+        for csv_path in files:
+            stats['csv_files'] += 1
+            # Saved-album exports list albums, not individual tracks; they cannot be
+            # used as positive or negative evidence for individual track membership.
+            if _norm_playlist_name(csv_path.stem.replace('_', ' ')) in {'saved albums', 'saved album'}:
+                stats['non_track_rows'] += 1
+                continue
+            try:
+                with csv_path.open('r', encoding='utf-8-sig', newline='') as fh:
+                    reader = csv.DictReader(fh)
+                    fieldnames = reader.fieldnames or []
+                    title_col = pick_col(fieldnames, COLS['title'])
+                    artist_col = pick_col(fieldnames, COLS['artist'])
+                    uri_col = pick_col(fieldnames, COLS['uri'])
+                    if not title_col or not artist_col or not uri_col:
+                        errors.append(
+                            f'{user}/{csv_path.name}: colonne richieste mancanti '
+                            f'(title={bool(title_col)}, artist={bool(artist_col)}, uri={bool(uri_col)})')
+                        continue
+                    stats['valid_csv_files'] += 1
+                    for row in reader:
+                        uri = str(row.get(uri_col) or '').strip()
+                        if uri.casefold().startswith('spotify:local:'):
+                            # This is one of our existing local proxies, not evidence that
+                            # the original track has a Spotify catalogue recording.
+                            stats['spotify_local_rows'] += 1
+                            continue
+                        uri_is_track = bool(
+                            re.match(r'^spotify:track:[A-Za-z0-9]+$', uri, re.I) or
+                            re.search(r'open\.spotify\.com/track/[A-Za-z0-9]+', uri, re.I))
+                        if not uri_is_track:
+                            # Ignore non-track rows (episodes etc.); a populated track row
+                            # without a usable URI is an incomplete export and blocks negatives.
+                            title = str(row.get(title_col) or '').strip()
+                            artist = clean_artist(row.get(artist_col) or '')
+                            if title and artist and not uri:
+                                stats['rows_missing_uri'] += 1
+                                errors.append(f'{user}/{csv_path.name}: riga traccia senza Track URI')
+                            else:
+                                stats['non_track_rows'] += 1
+                            continue
+                        title = str(row.get(title_col) or '').strip()
+                        artist = clean_artist(row.get(artist_col) or '')
+                        if not title or not artist:
+                            stats['rows_missing_metadata'] += 1
+                            errors.append(f'{user}/{csv_path.name}: URI Spotify track senza titolo/artista')
+                            continue
+                        artist_parts = _clean_artist_tag_components(artist, _LIB_ARTIST_NAME_MAP) or [artist]
+                        items.append({'name': title, 'artists': artist_parts, 'uri': uri,
+                                      'album': str(row.get(pick_col(fieldnames, COLS['album'])) or '').strip()
+                                               if pick_col(fieldnames, COLS['album']) else '',
+                                      'user': user, 'csv': csv_path.name})
+                        stats['spotify_track_rows'] += 1
+            except (OSError, UnicodeError, csv.Error) as exc:
+                errors.append(f'{user}/{csv_path.name}: {type(exc).__name__}: {exc}')
+
+    # An empty index cannot provide meaningful negative evidence. Require at least one
+    # actual Spotify track URI, not merely an extracted folder or Local Files rows.
+    if not groups:
+        errors.append(f'nessun CSV Exportify estratto trovato in {root}')
+    elif stats['valid_csv_files'] == 0:
+        errors.append('nessun CSV playlist Exportify valido con colonna Track URI')
+    elif stats['spotify_track_rows'] == 0:
+        errors.append('nessuna URI spotify:track trovata negli export; impossibile calcolare la differenza')
+
+    by_title = {}
+    for item in items:
+        for title_key in _title_match_keys(item['name']):
+            by_title.setdefault(title_key, []).append(item)
+    return by_title, stats, errors
+
+
+def run_sync_spotify_proxy_config(dry_run=True, apply=False, library_root=None,
+                                  limit=0, force_refresh=False, report_path=None, **_legacy):
+    """Compare unsupported Navidrome files with positive Spotify tracks in Exportify CSVs.
+
+    No Spotify Developer credentials or Search API are used. Tracks explicitly present
+    as spotify:track URIs in the fetched Exportify playlist exports are treated as
+    available. Local unsupported files not represented by those exports become proxy
+    candidates. This is a comparison against the fetched exports, NOT the entire Spotify
+    global catalogue; the report says so explicitly.
     """
     if not SPOTIFY_LOCAL_PROXY_CONFIG.get('enabled', True):
-        print('[ERRORE] SPOTIFY_LOCAL_PROXY.enabled=false: scansione annullata')
-        return {'errors': 1}
+        print('[i] SPOTIFY_LOCAL_PROXY.enabled=false: riconciliazione proxy disabilitata')
+        return {'errors': 0, 'matched': 0}
+    _cleanup_standalone_album_reports()
     root = Path(library_root or LIBRARY_ROOT).expanduser().resolve()
-    if not root.is_dir():
-        print(f'[ERRORE] root della libreria non accessibile: {root}', file=sys.stderr)
-        return {'errors': 1}
-    albums = _scan_library_album_folders(root)
-    if not albums:
-        print(f'[ERRORE] nessun album audio trovato sotto {root}', file=sys.stderr)
-        return {'errors': 1}
+    effective_limit = max(0, int(limit or 0))
+    supported_by_spotify = {'.mp3', '.mp4', '.m4p'}
 
-    cfg_path = _USER_CFG
     try:
-        config_existed = cfg_path.exists()
-        original_bytes = cfg_path.read_bytes() if config_existed else None
-        original_config = _parse_jsonc(original_bytes.decode('utf-8')) if original_bytes is not None else {}
-        original_config_digest = (hashlib.sha256(original_bytes).hexdigest()
-                                  if original_bytes is not None else None)
-    except Exception as e:
-        print(f'[ERRORE] impossibile leggere {cfg_path}: {e}', file=sys.stderr)
-        return {'errors': 1}
+        original_bytes = _USER_CFG.read_bytes() if _USER_CFG.exists() else None
+        original_config = (_parse_jsonc(original_bytes.decode('utf-8')) if original_bytes is not None else {})
+        original_digest = hashlib.sha256(original_bytes).hexdigest() if original_bytes is not None else None
+    except Exception as exc:
+        print(f'[ERRORE] impossibile leggere {_USER_CFG}: {exc}', file=sys.stderr)
+        return {'errors': 1, 'matched': 0}
 
-    def config_unchanged_since_scan_start():
-        """Evita di sovrascrivere modifiche manuali fatte mentre lo scan era in corso."""
+    def config_unchanged():
         try:
-            exists_now = cfg_path.exists()
-            if exists_now != config_existed:
+            if _USER_CFG.exists() != (original_bytes is not None):
                 return False
-            if not exists_now:
-                return True
-            return hashlib.sha256(cfg_path.read_bytes()).hexdigest() == original_config_digest
+            return original_bytes is None or hashlib.sha256(_USER_CFG.read_bytes()).hexdigest() == original_digest
         except OSError:
             return False
 
     proxy_json = original_config.setdefault('SPOTIFY_LOCAL_PROXY', {})
     if not isinstance(proxy_json, dict):
         print('[ERRORE] SPOTIFY_LOCAL_PROXY nel JSON non e\' un oggetto', file=sys.stderr)
-        return {'errors': 1}
+        return {'errors': 1, 'matched': 0}
 
-    market = str(os.environ.get('SPOTIFY_MARKET') or proxy_json.get('market') or 'IT').upper()
-    if not re.fullmatch(r'[A-Z]{2}', market):
-        print(f'[ERRORE] market Spotify non valido: {market!r}', file=sys.stderr)
-        return {'errors': 1}
-    try:
-        cache_days = int(proxy_json.get('catalog_cache_days', 90))
-    except (TypeError, ValueError):
-        print('[ERRORE] SPOTIFY_LOCAL_PROXY.catalog_cache_days deve essere un intero', file=sys.stderr)
-        return {'errors': 1}
-    if not 0 <= cache_days <= 3650:
-        print('[ERRORE] SPOTIFY_LOCAL_PROXY.catalog_cache_days deve essere tra 0 e 3650', file=sys.stderr)
-        return {'errors': 1}
-    ttl = cache_days * 86400
-    cache = _spotify_catalog_cache_load()
-    now = int(time.time())
-
-    def cache_is_fresh(entry):
-        if ttl <= 0 or not isinstance(entry, dict):
-            return False
+    # Standalone proxy runs do not necessarily execute the normal filesystem index phase.
+    # Load Navidrome's lightweight artist alias map directly so bilingual artist credits are
+    # normalized exactly as they are during --all, without rescanning the whole music tree.
+    if not _LIB_ARTIST_NAME_MAP:
         try:
-            checked_at = int(entry.get('checked_at') or 0)
-        except (TypeError, ValueError):
-            return False
-        return checked_at > 0 and now - checked_at <= ttl
-    manual = list(proxy_json.get('albums') or [])
-    previous_auto = list(proxy_json.get('auto_albums') or [])
-    manual_keys = {(_spotify_proxy_norm(x.get('artist')), _spotify_proxy_norm(x.get('album')))
-                   for x in manual if isinstance(x, dict)}
-    manual_keys.discard(('', ''))
-    # Fail early, rather than printing one error per album, if this scan needs uncached API data
-    # but OAuth credentials are missing. A complete cache can still be reviewed offline.
-    needs_query = []
-    for row in albums:
-        key = (_spotify_proxy_norm(row['artist']), _spotify_proxy_norm(row['album']))
-        if key in manual_keys:
-            continue
-        ident = hashlib.sha256((market + '\0' + key[0] + '\0' + key[1]).encode()).hexdigest()
-        entry = None if force_refresh else cache.get(ident)
-        if (not cache_is_fresh(entry) or
-                entry.get('status') not in {'found', 'review', 'not_found'}):
-            needs_query.append(row)
-    if limit:
-        needs_query = needs_query[:limit]
-    if needs_query and (not os.environ.get('SPOTIFY_CLIENT_ID') or not os.environ.get('SPOTIFY_CLIENT_SECRET')):
-        print('[ERRORE] la scansione richiede nuove query Spotify ma mancano SPOTIFY_CLIENT_ID e/o '
-              'SPOTIFY_CLIENT_SECRET nel .env. Nessun JSON modificato.', file=sys.stderr)
-        print(f'[i] {len(needs_query)} album richiedono una query non presente in cache.', file=sys.stderr)
-        return {'errors': 1}
+            globals()['_LIB_ARTIST_NAME_MAP'] = _navidrome_artist_name_map()
+        except Exception as exc:
+            print(f'[warn] mappa alias artisti Navidrome non disponibile: {type(exc).__name__}: {exc}',
+                  file=sys.stderr, flush=True)
 
-    print(f'[i] confronto {len(albums)} album della libreria con Spotify, mercato {market}')
-    # Avoid acquiring credentials for a fully cached offline review; acquire on first cache miss.
-    token = None
-    records, errors, checked = [], 0, 0
-    uncached_checked = 0
-    progress = _ProgressBar('confronto catalogo Spotify', len(albums), 'album', stream=sys.stdout, subphase=True)
-    for idx, album_row in enumerate(albums, 1):
-        progress.update(idx)
-        artist, album = album_row['artist'], album_row['album']
-        key = (_spotify_proxy_norm(artist), _spotify_proxy_norm(album))
-        identity = hashlib.sha256((market + '\0' + key[0] + '\0' + key[1]).encode()).hexdigest()
-        if key in manual_keys:
-            records.append({**album_row, 'status': 'manual_keep', 'candidates': []})
+    try:
+        db_rows, mounts = _navidrome_proxy_db_tracks(root)
+    except Exception as exc:
+        print(f'[ERRORE] impossibile interrogare il catalogo Navidrome: {type(exc).__name__}: {exc}',
+              file=sys.stderr)
+        return {'errors': 1, 'matched': 0}
+
+    export_index, export_stats, export_errors = _spotify_exportify_track_catalog(EXPORTIFY_DIR)
+    export_complete = bool(export_index) and not export_errors
+    if export_errors:
+        for error in export_errors[:20]:
+            print(f'[warn] Exportify proxy catalog: {error}', file=sys.stderr, flush=True)
+
+    # Inspect only formats Spotify Desktop Local Files does not directly import.
+    candidates, unresolved_paths = [], set()
+    invalid_tags = 0
+    for row in db_rows:
+        raw_path = str(row.get('path') or '').strip()
+        suffix = Path(raw_path).suffix.casefold()
+        if not suffix or suffix in supported_by_spotify:
             continue
-        entry = None if force_refresh else cache.get(identity)
-        if not cache_is_fresh(entry):
-            entry = None
-        if isinstance(entry, dict) and entry.get('status') in {'found', 'review', 'not_found'}:
-            status = entry['status']
-            candidates = entry.get('candidates', [])
-        else:
-            if limit and uncached_checked >= limit:
-                records.append({**album_row, 'status': 'not_checked_limit', 'candidates': []})
+        source = _resolve_navidrome_path(raw_path, root, mounts)
+        if source is None:
+            unresolved_paths.add(raw_path)
+            continue
+        try:
+            tags = probe(source)
+            title = str(tags.get('title') or row.get('title') or '').strip()
+            artist_parts, evidence = _navidrome_proxy_artist_components(tags, row)
+            if not title or not artist_parts:
+                invalid_tags += 1
                 continue
-            uncached_checked += 1
-            try:
-                if token is None:
-                    token = _spotify_catalog_token()
-                results = []
-                seen_results = set()
-                for query in _proxy_query_variants(artist, album):
-                    for item in _spotify_catalog_search(query, market, token):
-                        sid = (item.get('id') or '')
-                        dedupe_key = sid or (_spotify_proxy_norm(item.get('name')), tuple(
-                            _spotify_proxy_norm(a.get('name')) for a in item.get('artists', [])))
-                        if dedupe_key in seen_results:
-                            continue
-                        seen_results.add(dedupe_key)
-                        results.append(_score_spotify_album_candidate(artist, album, item))
-                    status_now, top_now = _classify_spotify_candidates(list(results))
-                    if status_now == 'found':
-                        break
-                status, candidates = _classify_spotify_candidates(results)
-                cache[identity] = {'artist': artist, 'album': album, 'market': market,
-                                   'status': status, 'candidates': candidates, 'checked_at': now}
-                checked += 1
-                # Persist regularly, so interruption or rate limiting loses little progress.
-                if checked % 10 == 0:
-                    _spotify_catalog_cache_save(cache)
-            except Exception as e:
-                errors += 1
-                records.append({**album_row, 'status': 'error', 'error': f'{type(e).__name__}: {e}',
-                                'candidates': []})
-                print(f'[ERRORE] {artist} — {album}: {type(e).__name__}: {e}', file=sys.stderr)
-                # Errori API sono di norma globali (credenziali, quota, rete); fermarsi riduce
-                # richieste inutili e garantisce che l'elenco automatico non venga rimpiazzato.
-                for remaining in albums[idx:]:
-                    rkey = (_spotify_proxy_norm(remaining['artist']), _spotify_proxy_norm(remaining['album']))
-                    if rkey == key:
-                        continue
-                    if rkey in manual_keys:
-                        records.append({**remaining, 'status': 'manual_keep', 'candidates': []})
-                    else:
-                        records.append({**remaining, 'status': 'error',
-                                        'error': 'scan interrotta dopo errore API; stato sconosciuto',
-                                        'candidates': []})
-                errors += sum(1 for r in records if r.get('status') == 'error') - errors
-                break
-        records.append({**album_row, 'status': status, 'candidates': candidates})
+            source_stat = source.stat()
+            album = str(tags.get('album') or row.get('album') or '').strip() or 'Unknown Album'
+            artist = ', '.join(artist_parts)
+            candidates.append({
+                'artist': artist, 'artist_parts': artist_parts, 'album': album, 'title': title,
+                'source_path': str(source.resolve()), 'source_artist': artist,
+                'source_title': title, 'artist_evidence': evidence,
+                'source_size': source_stat.st_size, 'source_mtime': source_stat.st_mtime,
+                'extension': suffix,
+            })
+        except Exception as exc:
+            invalid_tags += 1
+            print(f'[warn] proxy catalogo: impossibile leggere {source}: {type(exc).__name__}: {exc}',
+                  file=sys.stderr)
 
-    progress.close(complete=True)
-    _spotify_catalog_cache_save(cache)
-    not_found = [r for r in records if r['status'] == 'not_found']
-    review = [r for r in records if r['status'] == 'review']
-    found = [r for r in records if r['status'] == 'found']
-    unknown = [r for r in records if r['status'] in {'error', 'not_checked_limit'}]
-    if limit:
-        # Limited/batch scan is additive only; don't remove previous automatic entries based
-        # on albums that haven't been checked in this run.
-        auto_new_by_key = {(_spotify_proxy_norm(x.get('artist')), _spotify_proxy_norm(x.get('album'))): x
-                           for x in previous_auto if isinstance(x, dict)}
-        for r in not_found:
-            auto_new_by_key[(_spotify_proxy_norm(r['artist']), _spotify_proxy_norm(r['album']))] = {
-                'artist': r['artist'], 'album': r['album']}
-        proposed_auto = [auto_new_by_key[k] for k in sorted(auto_new_by_key)]
-    else:
-        proposed_auto = [{'artist': r['artist'], 'album': r['album']} for r in not_found]
-    # Avoid automatic entries duplicating manual overrides.
-    proposed_auto = [x for x in proposed_auto
-                     if (_spotify_proxy_norm(x.get('artist')), _spotify_proxy_norm(x.get('album'))) not in manual_keys]
-    proposed_auto.sort(key=lambda x: (_spotify_proxy_norm(x['artist']), _spotify_proxy_norm(x['album'])))
+    # Identical track metadata with different source files is not safe to proxy automatically.
+    by_identity = {}
+    for item in candidates:
+        key = (_spotify_proxy_norm(item['artist']), _spotify_proxy_norm(item['album']),
+               _spotify_proxy_norm(item['title']))
+        by_identity.setdefault(key, []).append(item)
+    duplicate_identities = {key for key, items in by_identity.items()
+                            if len({os.path.normcase(x['source_path']) for x in items}) > 1}
+    ambiguous_items = [item for key, items in by_identity.items()
+                       if key in duplicate_identities for item in items]
+    eligible = [items[0] for key, items in sorted(by_identity.items()) if key not in duplicate_identities]
+    eligible.sort(key=lambda x: (x['artist'].casefold(), x['album'].casefold(), x['title'].casefold(),
+                                 x['source_path'].casefold()))
+    limited = bool(effective_limit and len(eligible) > effective_limit)
+    if effective_limit:
+        eligible = eligible[:effective_limit]
+
+    previous_auto = list(proxy_json.get('auto_tracks') or [])
+    previous_catalog_version = int(proxy_json.get('auto_tracks_catalog_version', 0) or 0)
+    preserve_previous = previous_catalog_version == 2
+    proposed = []
+    records = []
+    counts = Counter()
+
+    for index, item in enumerate(eligible, 1):
+        possible = []
+        seen_remote = set()
+        for title_key in _title_match_keys(item['title']):
+            for remote in export_index.get(title_key, []):
+                marker = remote.get('uri') or (remote.get('name'), tuple(remote.get('artists') or []))
+                if marker not in seen_remote:
+                    seen_remote.add(marker)
+                    possible.append(remote)
+        if _spotify_exportify_items_match(item['title'], item['artist_parts'], possible):
+            counts['present_in_exports'] += 1
+            records.append((item, 'present_in_exports',
+                            'trovato in almeno un CSV Exportify con URI spotify:track'))
+            continue
+
+        # When even one export is malformed/missing its Track URI, absence is not safe
+        # evidence: an unparsed CSV might contain this song. Do not create new proxies.
+        if not export_complete:
+            counts['unverified'] += 1
+            records.append((item, 'unverified', 'export Exportify incompleto: assenza non verificabile'))
+            continue
+
+        payload = {k: item[k] for k in ('artist', 'album', 'title', 'source_path', 'source_artist',
+                                         'source_title', 'artist_evidence', 'source_size', 'source_mtime')}
+        payload['album_artist'] = item['artist']
+        payload['catalog_version'] = 2
+        payload['source_basis'] = 'exportify_playlist_exports'
+        proposed.append(payload)
+        counts['not_in_exports'] += 1
+        records.append((item, 'not_in_exports',
+                        'non trovato in nessuna traccia spotify:track degli export Exportify correnti'))
+        if index % 500 == 0:
+            print(f'  [proxy Exportify] confrontate {index}/{len(eligible)} tracce locali...', flush=True)
+
+    partial_reasons = []
+    if not db_rows:
+        partial_reasons.append('catalogo Navidrome vuoto/non indicizzato')
+    if export_errors:
+        partial_reasons.extend(export_errors[:10])
+    if limited:
+        partial_reasons.append(f'limite esplicito di {effective_limit} tracce')
+    if unresolved_paths:
+        partial_reasons.append(f'{len(unresolved_paths)} path Navidrome non risolti')
+    if invalid_tags:
+        partial_reasons.append(f'{invalid_tags} file senza tag ARTIST/TITLE verificabili')
+    if duplicate_identities:
+        partial_reasons.append(f'{len(duplicate_identities)} identità artista/album/titolo con più sorgenti')
+    if counts['unverified']:
+        partial_reasons.append(f'{counts["unverified"]} tracce non verificabili per export incompleto')
+    partial = bool(partial_reasons)
+
+    if partial and preserve_previous:
+        merged = {_spotify_proxy_track_identity(x): dict(x) for x in previous_auto
+                  if _spotify_proxy_track_identity(x)}
+        for item in proposed:
+            merged[_spotify_proxy_track_identity(item)] = item
+        proposed = [merged[k] for k in sorted(merged)]
+
     proposed_config = json.loads(json.dumps(original_config))
-    proposed_config.setdefault('SPOTIFY_LOCAL_PROXY', {})['auto_albums'] = proposed_auto
+    proxy_proposal = proposed_config.setdefault('SPOTIFY_LOCAL_PROXY', {})
+    proxy_proposal['auto_tracks'] = proposed
+    proxy_proposal['auto_tracks_complete'] = not partial
+    proxy_proposal['auto_tracks_catalog_version'] = 2
+    proxy_proposal['auto_tracks_source'] = 'exportify_playlist_exports'
+
+    if report_path:
+        print('[warn] --proxy-report resta accettato per compatibilità ma il report viene scritto solo nel log e2m.',
+              flush=True)
+    lines = [
+        f'Spotify Local Files — differenza Navidrome / Exportify — {datetime.now():%Y-%m-%d %H:%M:%S}',
+        f'Primary library root: {root}', f'Navidrome DB: {NAVIDROME_DB}',
+        f'Exportify CSV root: {EXPORTIFY_DIR}',
+        'Comparison scope: only tracks in the currently extracted Exportify playlist CSVs; NOT the complete global Spotify catalogue.',
+        'A matching spotify:track URI proves presence in the fetched exports. No match means not present in those exports, not definitive global unavailability.',
+        f'Exportify users with CSV: {export_stats["users"]}',
+        f'Exportify CSV files: {export_stats["csv_files"]}; valid playlist CSVs: {export_stats["valid_csv_files"]}',
+        f'Exportify spotify:track rows: {export_stats["spotify_track_rows"]}; local spotify:local rows ignored: {export_stats["spotify_local_rows"]}',
+        f'Exportify rows missing URI: {export_stats["rows_missing_uri"]}; rows missing title/artist: {export_stats["rows_missing_metadata"]}',
+        f'Navidrome indexed rows: {len(db_rows)}',
+        f'Unsupported audio files resolved: {len(candidates)}',
+        f'Candidate host paths unresolved: {len(unresolved_paths)}',
+        f'Files with unverifiable track tags: {invalid_tags}',
+        f'Unique eligible tracks checked: {len(eligible)}' + (f' (limit {effective_limit})' if limited else ''),
+        f'Found in fetched Exportify tracks: {counts["present_in_exports"]}',
+        f'Not present in fetched Exportify tracks (proxy candidates): {counts["not_in_exports"]}',
+        f'Unverified due to incomplete Exportify data: {counts["unverified"]}',
+        f'Ambiguous local source identities: {len(duplicate_identities)}',
+        f'Previous automatic track proxies: {len(previous_auto)} (registry v{previous_catalog_version})',
+        f'Proposed SPOTIFY_LOCAL_PROXY.auto_tracks: {len(proposed)}',
+        f'Exportify comparison complete: {export_complete}',
+        f'Scan partial: {partial}',
+        'Partial reasons: ' + ('; '.join(partial_reasons) if partial_reasons else 'none'),
+        'Only audio formats outside Spotify Desktop Local Files native support are considered; supported MP3/MP4/M4P files are skipped.',
+        'Matching requires exact normalized title plus an overlapping explicit track-artist credit. Album artist/folder names do not override the track artist.',
+        '',
+    ]
+    for item, status, reason in records:
+        lines.append(f'[{status.upper()}] {item["artist"]} — {item["album"]} — {item["title"]}')
+        lines.append(f'    source: {item["source_path"]} ({item["extension"]}; {item["artist_evidence"]})')
+        lines.append(f'    {reason}')
+    if ambiguous_items:
+        lines.append('--- AMBIGUOUS LOCAL SOURCES ---')
+        for item in ambiguous_items:
+            lines.append(f'{item["artist"]} — {item["album"]} — {item["title"]}: {item["source_path"]}')
+    report_text = '\n'.join(lines)
+    print('\n===== INIZIO REPORT COMPLETO SPOTIFY LOCAL PROXY =====', flush=True)
+    print(report_text, flush=True)
+    print('===== FINE REPORT COMPLETO SPOTIFY LOCAL PROXY =====', flush=True)
+    if RUN_LOG_PATH:
+        print(f'[i] report proxy incorporato soltanto nel log principale: {RUN_LOG_PATH}', flush=True)
 
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    report_path = Path(report_path).expanduser() if report_path else LOG_DIR / f'spotify_proxy_sync_{stamp}.txt'
-    preview_json = LOG_DIR / f'exportify_names_proxy_preview_{stamp}.json'
-    lines = [
-        f'Spotify Local Files proxy catalog scan — {datetime.now():%Y-%m-%d %H:%M:%S}',
-        f'Library root: {root}', f'Spotify market: {market}',
-        f'Album folders found: {len(albums)}', f'New catalog queries: {checked}',
-        f'Found on Spotify: {len(found)}',
-        f'Not found / likely unavailable in market {market}: {len(not_found)}',
-        f'Ambiguous candidates (manual review; not auto-added): {len(review)}',
-        f'Manually configured albums: {sum(r["status"] == "manual_keep" for r in records)}',
-        f'Unverified because of errors/limit: {len(unknown)}',
-        f'Existing auto_albums: {len(previous_auto)}', f'Proposed auto_albums: {len(proposed_auto)}',
-        '', ('Only confirmed not_found albums are proposed automatically. Spotify search is not a full '
-             'catalog export; “not found” means no sufficiently similar result was returned in the configured market.'),
-        'Ambiguous candidates are intentionally excluded until reviewed.', '',
-    ]
-    labels = {'not_found': 'ADD PROXY (not found)', 'review': 'REVIEW (possible catalog match)',
-              'found': 'SPOTIFY MATCH', 'manual_keep': 'MANUAL OVERRIDE',
-              'error': 'ERROR / UNKNOWN', 'not_checked_limit': 'NOT CHECKED (limit)'}
-    for status in ('not_found', 'review', 'found', 'manual_keep', 'error', 'not_checked_limit'):
-        subset = [r for r in records if r['status'] == status]
-        if not subset:
-            continue
-        lines.extend([f'--- {labels[status]} ({len(subset)}) ---'])
-        for r in subset:
-            lines.append(f'{r["artist"]} — {r["album"]} [{r["tracks"]} files]')
-            if r.get('error'):
-                lines.append(f'    error: {r["error"]}')
-            for c in r.get('candidates', [])[:3]:
-                artists_text = ', '.join(c.get('artists') or [])
-                lines.append(f'    candidate: {artists_text} — {c.get("name")} '
-                             f'(album={c.get("album_score"):.3f}, artist={c.get("artist_score"):.3f}) '
-                             f'{c.get("url", "")}')
-    if errors:
-        lines.extend(['', 'SCAN INCOMPLETE: no replacement auto_albums list is safe to apply.',
-                      'The existing auto_albums list will be preserved. Candidate additions from successful queries only:'])
-        lines.extend(f'  - {r["artist"]} — {r["album"]}' for r in not_found)
-    else:
-        lines.extend(['', 'Proposed automatic proxy albums (auto_albums):'])
-        lines.extend(f'  - {x["artist"]} — {x["album"]}' for x in proposed_auto)
-    lines.append('')
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text('\n'.join(lines), encoding='utf-8')
-    print('\n'.join(lines[:13]))
-    print(f'[i] report: {report_path}')
-
-    if errors:
-        print('[ERRORE] almeno una richiesta catalogo è fallita: JSON non aggiornato; correggi il problema e ripeti.',
-              file=sys.stderr)
-        return {'errors': errors, 'report': str(report_path), 'added': len(not_found)}
-    if limit:
-        # Qualunque --proxy-limit e' esplicitamente una scansione a batch: non rimuove
-        # automaticamente voci esistenti neppure se la cache fa rientrare tutto nel limite.
-        _atomic_write_json(preview_json, proposed_config)
-        print(f'[i] scansione a batch additiva: ho preservato tutti gli auto_albums precedenti; JSON proposta: {preview_json}')
-        if apply and not dry_run:
-            if not config_unchanged_since_scan_start():
-                print(f"[ERRORE] {cfg_path} e' cambiato durante la scansione: nessuna modifica applicata; ripeti il dry-run.", file=sys.stderr)
-                return {'errors': 1, 'report': str(report_path), 'added': len(not_found)}
-            _write_user_config(cfg_path, proposed_config)
-            print(f'[OK] config aggiornata (batch additivo): {cfg_path}')
-        # La fase builder di --all viene eseguita nello stesso processo: rendi visibili
-        # anche le proposte di preview o batch senza aspettare la successiva esecuzione.
-        SPOTIFY_LOCAL_PROXY_CONFIG['auto_albums'] = [dict(x) for x in proposed_auto]
-        return {'errors': 0, 'report': str(report_path), 'added': len(not_found),
-                'preview_json': str(preview_json), 'partial': True}
     if dry_run or not apply:
+        preview_json = LOG_DIR / f'exportify_names_proxy_preview_{stamp}.json'
         _atomic_write_json(preview_json, proposed_config)
-        print(f'[dry-run] JSON attivo invariato; proposta scritta in {preview_json}')
+        print(f'[dry-run] configurazione attiva invariata; proposta scritta in {preview_json}')
     else:
-        if not config_unchanged_since_scan_start():
-            print(f"[ERRORE] {cfg_path} e' cambiato durante la scansione: nessuna modifica applicata; ripeti il dry-run.", file=sys.stderr)
-            return {'errors': 1, 'report': str(report_path), 'added': len(not_found)}
-        _write_user_config(cfg_path, proposed_config)
-        print(f'[OK] aggiornato solo SPOTIFY_LOCAL_PROXY.auto_albums in {cfg_path}')
-    # run_build_spotify_proxies segue la scansione nella stessa --all: aggiorna la
-    # configurazione in memoria anche in preview (senza toccare il JSON attivo).
-    SPOTIFY_LOCAL_PROXY_CONFIG['auto_albums'] = [dict(x) for x in proposed_auto]
-    if review:
-        print(f'[i] {len(review)} album ambigui esclusi automaticamente: controlla il report prima di applicare.')
-    return {'errors': 0, 'report': str(report_path), 'added': len(not_found),
-            'review': len(review), 'found': len(found), 'preview_json': str(preview_json)}
+        if not config_unchanged():
+            print(f'[ERRORE] {_USER_CFG} è cambiato durante la scansione: nessuna modifica applicata; ripeti il dry-run.',
+                  file=sys.stderr, flush=True)
+            return {'errors': 1, 'matched': counts['not_in_exports'],
+                    'report': str(RUN_LOG_PATH) if RUN_LOG_PATH else None}
+        _write_user_config(_USER_CFG, proposed_config)
+        print(f'[OK] aggiornato SPOTIFY_LOCAL_PROXY.auto_tracks in {_USER_CFG}' +
+              (' (confronto parziale: voci precedenti conservate)' if partial else ''))
 
+    global SPOTIFY_PROXY_AUTOTRACKS_AUTHORITATIVE
+    SPOTIFY_LOCAL_PROXY_CONFIG['auto_tracks'] = [dict(x) for x in proposed]
+    SPOTIFY_LOCAL_PROXY_CONFIG['auto_tracks_complete'] = not partial
+    SPOTIFY_LOCAL_PROXY_CONFIG['auto_tracks_catalog_version'] = 2
+    SPOTIFY_PROXY_AUTOTRACKS_AUTHORITATIVE = not partial
+    print(f'[i] differenza Exportify completata: {counts["present_in_exports"]} presenti negli export, '
+          f'{counts["not_in_exports"]} non presenti da convertire, {counts["unverified"]} non verificabili; '
+          f'{len(proposed)} proxy candidati. Nessuna Spotify API/OAuth usata.')
+    return {'errors': 0, 'matched': counts['not_in_exports'],
+            'present': counts['present_in_exports'], 'unverified': counts['unverified'],
+            'partial': partial, 'report': str(RUN_LOG_PATH) if RUN_LOG_PATH else None,
+            'preview_json': str(LOG_DIR / f'exportify_names_proxy_preview_{stamp}.json')}
 
 def _proxy_manifest_path(output_root):
     return Path(output_root) / '.spotify_proxy_manifest.json'
@@ -22034,12 +25104,16 @@ def _proxy_manifest_save(output_root, root, entries):
     })
 
 
-def _resolve_navidrome_path(raw_path, root):
-    """Converte il path Subsonic (host, container o relativo) in un file del root host."""
+def _resolve_navidrome_path(raw_path, root, mount_pairs=None):
+    return _resolve_navidrome_path_impl(raw_path, root, mount_pairs)
+
+
+def _resolve_navidrome_path_impl(raw_path, root, mount_pairs=None):
     raw = str(raw_path or '').strip()
     if not raw:
         return None
     root = Path(root).expanduser().resolve()
+    pairs = mount_pairs if mount_pairs is not None else _navidrome_proxy_music_mounts(root)
     p = Path(raw)
     candidates = []
 
@@ -22048,32 +25122,102 @@ def _resolve_navidrome_path(raw_path, root):
             candidate = Path(candidate).expanduser()
             if candidate.is_file():
                 resolved = candidate.resolve()
-                resolved.relative_to(root)
-                candidates.append(resolved)
+                if resolved not in candidates:
+                    candidates.append(resolved)
         except (OSError, ValueError, RuntimeError):
             return
 
     if p.is_absolute():
         add(p)
-        prefixes = [os.environ.get('ND_MUSIC_ROOT', ''), '/music', str(LIBRARY_ROOT), str(MUSIC_ROOT)]
-        for prefix in prefixes:
-            prefix = str(prefix or '').rstrip('/')
-            if prefix and (raw == prefix or raw.startswith(prefix + '/')):
-                tail = raw[len(prefix):].lstrip('/')
+        raw_norm = str(p)
+        for prefix, host_root in pairs:
+            if raw_norm == prefix or raw_norm.startswith(prefix + '/'):
+                tail = raw_norm[len(prefix):].lstrip('/')
                 if tail:
-                    add(root / tail)
-        # Alcune API restituiscono /music/Artista/... senza che ND_MUSIC_ROOT sia impostato.
-        parts = p.parts[1:]
-        for i in range(len(parts)):
-            if parts[i].casefold() in {'music', 'media', 'audio'} and i + 1 < len(parts):
-                add(root.joinpath(*parts[i + 1:]))
+                    add(host_root / tail)
     else:
+        for _prefix, host_root in pairs:
+            add(host_root / p)
+            parts = p.parts
+            if parts and parts[0].casefold() in {'music', 'music2', 'music3', 'media', 'audio'}:
+                add(host_root.joinpath(*parts[1:]))
+            for i in range(1, len(parts)):
+                add(host_root.joinpath(*parts[i:]))
         add(root / p)
-        parts = p.parts
-        for i in range(1, len(parts)):
-            add(root.joinpath(*parts[i:]))
+        for i in range(1, len(p.parts)):
+            add(root.joinpath(*p.parts[i:]))
     return candidates[0] if candidates else None
 
+
+def _spotify_proxy_manifest_index(library_root=None):
+    """Return exact and fallback lookup indexes from valid proxy MP3s to original files."""
+    root = Path(library_root or LIBRARY_ROOT).expanduser().resolve()
+    output_root = Path(str(SPOTIFY_LOCAL_PROXY_CONFIG.get('output_dir') or
+                           '~/Music/Spotify Local Files')).expanduser().resolve()
+    manifest_path = _proxy_manifest_path(output_root)
+    try:
+        stat = manifest_path.stat()
+        token = (str(manifest_path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        token = (str(manifest_path), 0, 0)
+    cached = _SPOTIFY_PROXY_LOOKUP_CACHE.get(token)
+    if cached is not None:
+        return cached
+
+    manifest = _proxy_manifest_load(output_root)
+    mounts = _navidrome_proxy_music_mounts(root)
+    allowed_roots = [root] + [host for _prefix, host in mounts]
+    exact, by_artist_title = {}, {}
+    for entry in manifest.get('entries', []):
+        if not isinstance(entry, dict):
+            continue
+        if (entry.get('source_kind') == 'auto_missing_track' and
+                int(entry.get('catalog_version') or 0) not in {1, 2}):
+            # v0.169-v0.174 had no catalog-aware provenance; v1=Spotify Search and v2=Exportify delta.
+            continue
+        proxy = _safe_proxy_manifest_path(output_root, entry.get('proxy'))
+        if proxy is None or not proxy.is_file():
+            continue
+        raw_source = str(entry.get('source') or '').strip()
+        if not raw_source:
+            continue
+        source_candidate = Path(raw_source).expanduser()
+        if not source_candidate.is_absolute():
+            source_candidate = root / source_candidate
+        try:
+            source = source_candidate.resolve(strict=True)
+            if not source.is_file() or not any(source == allowed.resolve() or
+                    allowed.resolve() in source.parents for allowed in allowed_roots):
+                continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        artist = str(entry.get('artist') or '').strip()
+        album = str(entry.get('album') or '').strip()
+        title = str(entry.get('title') or '').strip()
+        if not artist or not title:
+            continue
+        key = (_spotify_proxy_norm(artist), _spotify_proxy_norm(album), _spotify_proxy_norm(title))
+        pair = (key[0], key[2])
+        exact.setdefault(key, set()).add(str(source))
+        by_artist_title.setdefault(pair, set()).add(str(source))
+    index = {'exact': exact, 'by_artist_title': by_artist_title}
+    _SPOTIFY_PROXY_LOOKUP_CACHE.clear()
+    _SPOTIFY_PROXY_LOOKUP_CACHE[token] = index
+    return index
+
+
+def _spotify_proxy_source_for_track(artist, album, title, library_root=None):
+    """Resolve one Spotify Local Files CSV track to its original Navidrome audio file."""
+    if not str(artist or '').strip() or not str(title or '').strip():
+        return None
+    index = _spotify_proxy_manifest_index(library_root)
+    a, al, t = (_spotify_proxy_norm(artist), _spotify_proxy_norm(album), _spotify_proxy_norm(title))
+    sources = index['exact'].get((a, al, t), set()) if al else set()
+    if not sources:
+        # Spotify can alter local album labels on export; fall back only when artist+title
+        # identifies exactly one original file across the entire proxy manifest.
+        sources = index['by_artist_title'].get((a, t), set())
+    return next(iter(sources)) if len(sources) == 1 else None
 
 def _navidrome_proxy_favorite_snapshot(root):
     """Legge i brani col cuore attivo tramite Subsonic getStarred2; fallisce senza alterare output."""
@@ -22088,12 +25232,13 @@ def _navidrome_proxy_favorite_snapshot(root):
     if isinstance(raw_songs, dict):
         raw_songs = [raw_songs]
     path_keys, signatures = set(), set()
+    mounts = _navidrome_proxy_music_mounts(root)
     count = 0
     for song in raw_songs:
         if not isinstance(song, dict):
             continue
         count += 1
-        resolved = _resolve_navidrome_path(song.get('path'), root)
+        resolved = _resolve_navidrome_path(song.get('path'), root, mounts)
         if resolved is not None:
             path_keys.add(os.path.normcase(str(resolved)))
         title = str(song.get('title') or '').strip()
@@ -22270,8 +25415,8 @@ def run_sync_proxy_favorites(dry_run=True, library_root=None, output_dir=None):
     return result
 
 
-def run_build_spotify_proxies(dry_run=False, library_root=None):
-    """Crea proxy MP3 selettivi per Spotify Local Files, preservando gli originali lossless."""
+def _run_build_spotify_album_proxies(dry_run=False, library_root=None):
+    """Build compatibile dei proxy album già configurati."""
     cfg = SPOTIFY_LOCAL_PROXY_CONFIG
     if not cfg.get('enabled', True):
         print('[i] SPOTIFY_LOCAL_PROXY.enabled=false: generazione proxy disabilitata')
@@ -22288,12 +25433,13 @@ def run_build_spotify_proxies(dry_run=False, library_root=None):
 
     root = Path(library_root or LIBRARY_ROOT).expanduser().resolve()
     output_root = Path(str(cfg.get('output_dir') or '~/Music/Spotify Local Files')).expanduser().resolve()
-    try:
-        output_root.relative_to(root)
-    except ValueError:
-        pass
-    else:
-        print(f'[ERRORE] output proxy dentro la libreria Navidrome: {output_root}; scegli una cartella esterna a {root}',
+    protected_roots = [root] + [host for _prefix, host in _navidrome_proxy_music_mounts(root)]
+    for music_root in protected_roots:
+        try:
+            output_root.relative_to(Path(music_root).resolve())
+        except (ValueError, OSError):
+            continue
+        print(f'[ERRORE] output proxy dentro una libreria Navidrome: {output_root}; scegli una cartella esterna a {music_root}',
               file=sys.stderr)
         return {'created': 0, 'skipped': 0, 'errors': 1}
     bitrate = str(cfg.get('bitrate', '32k')).lower()
@@ -22327,7 +25473,8 @@ def run_build_spotify_proxies(dry_run=False, library_root=None):
         seen_criteria.add(key)
         criteria.append({'artist': artist, 'album': album,
                          'artist_keys': _spotify_proxy_artist_keys(artist),
-                         'album_key': _spotify_proxy_norm(album), 'matches': 0})
+                         'album_key': _spotify_proxy_norm(album),
+                         'album_title_keys': _album_title_keys(album), 'matches': 0})
     if not criteria:
         print('[ERRORE] SPOTIFY_LOCAL_PROXY.albums non contiene criteri validi', file=sys.stderr)
         return {'created': 0, 'skipped': 0, 'errors': 1}
@@ -22376,29 +25523,45 @@ def run_build_spotify_proxies(dry_run=False, library_root=None):
     selected = {}
     for rel in candidate_rels:
         path = root.joinpath(*rel)
-        exact_criteria = folder_criteria_by_rel.get(rel, ())
-        crit_match = exact_criteria[0] if exact_criteria else None
-        tags = probe(path) if crit_match is None else {}
-        if crit_match is None:
-            folder_album = rel_folder_keys.get(rel, ('', set()))[0]
-            tagged_album = _spotify_proxy_norm(tags.get('album') or '')
-            album_keys = {folder_album, tagged_album} - {''}
-            artist_keys = set(rel_folder_keys.get(rel, ('', set()))[1])
-            for value in (tags.get('albumartist'), tags.get('album_artist'), tags.get('artist')):
-                artist_keys.update(_spotify_proxy_artist_keys(value))
-            for album_key in album_keys:
-                for crit in fallback_criteria_by_album.get(album_key, ()):
-                    if crit['artist_keys'] & artist_keys:
-                        crit_match = crit
-                        break
-                if crit_match is not None:
-                    break
-        if crit_match is not None:
+        exact_criteria = list(folder_criteria_by_rel.get(rel, ()))
+        folder_matched = bool(exact_criteria)
+        # Probe every file, including exact-folder hits: directory names are not proof that
+        # the contained audio actually belongs to the requested artist and album.
+        tags = probe(path)
+        possible_criteria = exact_criteria
+        if not possible_criteria:
+            folder_album = _spotify_proxy_rel_album(rel)
+            tagged_album = str(tags.get('album') or '').strip()
+            album_keys = {_spotify_proxy_norm(folder_album), _spotify_proxy_norm(tagged_album)} - {''}
+            for album_key in sorted(album_keys):
+                possible_criteria.extend(fallback_criteria_by_album.get(album_key, ()))
+        # Preserve deterministic order and avoid testing the same criterion twice.
+        deduped_criteria, seen_criterion_keys = [], set()
+        for crit in possible_criteria:
+            crit_key = (_spotify_proxy_norm(crit.get('artist')), _spotify_proxy_norm(crit.get('album')))
+            if crit_key not in seen_criterion_keys:
+                seen_criterion_keys.add(crit_key)
+                deduped_criteria.append(crit)
+        accepted = []
+        rejection_reasons = []
+        for crit in deduped_criteria:
+            matches, reason = _spotify_proxy_track_matches_criterion(
+                rel, tags, crit, folder_matched=folder_matched)
+            if matches:
+                accepted.append(crit)
+            elif reason:
+                rejection_reasons.append(reason)
+        if len(accepted) == 1:
+            crit_match = accepted[0]
             if path not in selected:
-                if not tags:
-                    tags = probe(path)
                 selected[path] = (rel, tags, crit_match)
                 crit_match['matches'] += 1
+        elif len(accepted) > 1:
+            print(f'[proxy][skip] {path}: piu criteri artista/album compatibili; selezione ambigua',
+                  file=sys.stderr)
+        elif deduped_criteria:
+            reason = rejection_reasons[0] if rejection_reasons else 'identità traccia non verificata'
+            print(f'[proxy][skip] {path}: {reason}', file=sys.stderr)
 
     for crit in criteria:
         print(f"[i] album proxy {crit['artist']} — {crit['album']}: {crit['matches']} tracce")
@@ -22421,7 +25584,7 @@ def run_build_spotify_proxies(dry_run=False, library_root=None):
     for source, dest, rel, tags, crit in destinations:
         title = _spotify_proxy_title(source, tags)
         album = str(tags.get('album') or _spotify_proxy_rel_album(rel) or crit['album']).strip()
-        track_artist = str(tags.get('artist') or tags.get('albumartist') or tags.get('album_artist') or rel[0]).strip()
+        track_artist = str(tags.get('artist') or tags.get('artists') or tags.get('albumartist') or tags.get('album_artist') or rel[0]).strip()
         album_artist = str(tags.get('albumartist') or tags.get('album_artist') or rel[0]).strip()
         try:
             src_mtime = source.stat().st_mtime
@@ -22476,10 +25639,12 @@ def run_build_spotify_proxies(dry_run=False, library_root=None):
     flush_probe_cache()
     # Un manifest persistente permette di collegare i proxy ai sorgenti anche quando la
     # prossima run deve aggiornare soltanto i preferiti, senza ricodificare gli audio.
-    manifest_entries = []
     old_manifest = _proxy_manifest_load(output_root)
     old_by_proxy = {str(e.get('proxy') or ''): e for e in old_manifest.get('entries', [])
                     if isinstance(e, dict)}
+    # Album rebuild must not discard the separate credential-free auto-track proxies.
+    manifest_entries = [dict(e) for e in old_manifest.get('entries', [])
+                        if isinstance(e, dict) and e.get('source_kind') == 'auto_missing_track']
     for source, dest, rel, tags, crit in destinations:
         try:
             source_rel = source.resolve().relative_to(root.resolve()).as_posix()
@@ -22499,7 +25664,7 @@ def run_build_spotify_proxies(dry_run=False, library_root=None):
         prior = old_by_proxy.get(proxy_rel, {})
         title = _spotify_proxy_title(source, tags)
         album = str(tags.get('album') or _spotify_proxy_rel_album(rel) or crit['album']).strip()
-        track_artist = str(tags.get('artist') or tags.get('albumartist') or tags.get('album_artist') or rel[0]).strip()
+        track_artist = str(tags.get('artist') or tags.get('artists') or tags.get('albumartist') or tags.get('album_artist') or rel[0]).strip()
         album_artist = str(tags.get('albumartist') or tags.get('album_artist') or rel[0]).strip()
         manifest_entries.append({
             'source': source_rel, 'proxy': proxy_rel, 'title': title,
@@ -22522,8 +25687,316 @@ def run_build_spotify_proxies(dry_run=False, library_root=None):
               'la precedente liked.m3u e\' stata preservata', file=sys.stderr)
     print(f'[i] proxy Spotify conclusi: {created} creati, {skipped} gia aggiornati, {errors} errori')
     print('[i] aggiungi la cartella proxy in Spotify Desktop > Settings > Local Files; liked.m3u e\' un elenco locale di supporto')
-    print('[i] al prossimo --sync-only, Exportify puo\' esportare i metadati locali e il matcher li abbina ai file originali')
+    print('[i] dopo aver aggiunto questi MP3 in Spotify Desktop e averli inseriti nelle playlist, esporta di nuovo con Exportify: il manifest rimappa le righe Local Files ai file audio originali Navidrome')
     return {'created': created, 'skipped': skipped, 'errors': errors}
+
+
+
+def _proxy_safe_component(value, fallback='Unknown'):
+    text = unicodedata.normalize('NFKC', str(value or '')).strip()
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', '_', text)
+    text = re.sub(r'\s+', ' ', text).strip(' .')
+    return (text[:120] or fallback)
+
+
+def _build_spotify_missing_track_proxies(dry_run=False, library_root=None):
+    """Create proxies for verified tracks and prune only stale files owned by the manifest."""
+    cfg = SPOTIFY_LOCAL_PROXY_CONFIG
+    catalog_version = int(cfg.get('auto_tracks_catalog_version', 0) or 0)
+    requested = ([dict(x) for x in (cfg.get('auto_tracks') or []) if isinstance(x, dict)]
+                 if catalog_version == 2 else [])
+    if catalog_version != 2 and cfg.get('auto_tracks'):
+        print('[warn] auto_tracks legacy ignorate: serve una nuova differenza Exportify/Navidrome.',
+              file=sys.stderr)
+    root = Path(library_root or LIBRARY_ROOT).expanduser().resolve()
+    output_root = Path(str(cfg.get('output_dir') or '~/Music/Spotify Local Files')).expanduser().resolve()
+    mounts = _navidrome_proxy_music_mounts(root)
+    protected_roots = [root] + [host for _prefix, host in mounts]
+    for music_root in protected_roots:
+        try:
+            output_root.relative_to(Path(music_root).resolve())
+        except (ValueError, OSError):
+            continue
+        print(f'[ERRORE] output proxy dentro una libreria Navidrome: {output_root}; scegli una cartella esterna a {music_root}',
+              file=sys.stderr)
+        return {'created': 0, 'skipped': 0, 'errors': 1, 'tracks': 0, 'removed': 0}
+
+    old_manifest = _proxy_manifest_load(output_root)
+    old_entries = [dict(e) for e in old_manifest.get('entries', []) if isinstance(e, dict)]
+    old_auto_entries = [e for e in old_entries if e.get('source_kind') == 'auto_missing_track']
+    old_non_auto_entries = [e for e in old_entries if e.get('source_kind') != 'auto_missing_track']
+    old_by_proxy = {str(e.get('proxy') or ''): e for e in old_entries}
+    requested_keys = {_spotify_proxy_track_identity(item) for item in requested}
+    requested_keys.discard(())
+
+    # A missing auto_tracks key means this installation has not completed a full sync yet.
+    # Never infer that old proxies are stale from the default empty in-memory value.
+    if not requested:
+        if not SPOTIFY_PROXY_AUTOTRACKS_AUTHORITATIVE:
+            print('[i] nessun brano auto_tracks ancora configurato; nessun proxy-traccia da creare')
+            return {'created': 0, 'skipped': 0, 'errors': 0, 'tracks': 0, 'removed': 0}
+        stale_entries = [e for e in old_auto_entries if _spotify_proxy_track_identity(e)]
+        unknown_entries = [e for e in old_auto_entries if not _spotify_proxy_track_identity(e)]
+        if not stale_entries:
+            print('[i] nessun brano auto_tracks da creare o rimuovere')
+            return {'created': 0, 'skipped': 0, 'errors': 0, 'tracks': 0, 'removed': 0}
+        if dry_run:
+            for entry in stale_entries:
+                print(f"[dry-run] rimuoverei proxy automatico non piu' richiesto: {entry.get('proxy')}")
+            print(f'[dry-run] {len(stale_entries)} proxy automatici obsoleti; nessun file o manifest modificato')
+            return {'created': 0, 'skipped': 0, 'errors': 0, 'tracks': 0,
+                    'removed': 0, 'would_remove': len(stale_entries)}
+        retained = list(old_non_auto_entries) + list(unknown_entries)
+        removed = errors = 0
+        for entry in stale_entries:
+            target = _safe_proxy_manifest_path(output_root, entry.get('proxy'))
+            if target is None:
+                errors += 1
+                retained.append(entry)
+                print(f"[warn] proxy obsoleto non rimosso: percorso manifest non sicuro ({entry.get('proxy')})",
+                      file=sys.stderr)
+                continue
+            try:
+                if target.is_file():
+                    target.unlink()
+                    removed += 1
+            except OSError as exc:
+                errors += 1
+                retained.append(entry)
+                print(f'[warn] impossibile rimuovere proxy obsoleto {target}: {exc}', file=sys.stderr)
+        _proxy_manifest_save(output_root, root, retained)
+        fav_result = _sync_proxy_favorites_entries(retained, root, output_root,
+                                                   dry_run=False, save_manifest=False)
+        if fav_result.get('errors'):
+            print('[warn] proxy obsoleti rimossi, ma liked.m3u non aggiornato per un errore Navidrome',
+                  file=sys.stderr)
+        print(f'[i] proxy automatici obsoleti rimossi: {removed}; errori pulizia: {errors}')
+        return {'created': 0, 'skipped': 0, 'errors': errors, 'tracks': 0, 'removed': removed}
+
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        print('[ERRORE] ffmpeg non trovato; impossibile generare i proxy MP3', file=sys.stderr)
+        return {'created': 0, 'skipped': 0, 'errors': 1, 'tracks': 0, 'removed': 0}
+
+    bitrate = str(cfg.get('bitrate', '32k')).lower()
+    match = re.fullmatch(r'(\d{2,3})k', bitrate)
+    if not match or not 32 <= int(match.group(1)) <= 320:
+        print(f'[ERRORE] bitrate proxy non valido: {bitrate!r}', file=sys.stderr)
+        return {'created': 0, 'skipped': 0, 'errors': 1, 'tracks': 0, 'removed': 0}
+    try:
+        channels = int(cfg.get('channels', 1))
+    except (TypeError, ValueError):
+        channels = 0
+    if channels not in {1, 2}:
+        print(f'[ERRORE] numero canali proxy non valido: {cfg.get("channels")!r}', file=sys.stderr)
+        return {'created': 0, 'skipped': 0, 'errors': 1, 'tracks': 0, 'removed': 0}
+    encoding = {'codec': 'libmp3lame', 'bitrate': bitrate, 'channels': channels}
+    if not dry_run:
+        output_root.mkdir(parents=True, exist_ok=True)
+
+    old_auto_by_key = {}
+    for entry in old_auto_entries:
+        key = _spotify_proxy_track_identity(entry)
+        if key:
+            old_auto_by_key[key] = entry
+    new_entries = []
+    processed_keys = set()
+    created = skipped = errors = 0
+    seen_destinations = set()
+
+    for item in requested:
+        identity = _spotify_proxy_track_identity(item)
+        artist = str(item.get('artist') or '').strip()
+        album = str(item.get('album') or '').strip()
+        title = str(item.get('title') or '').strip()
+        source = Path(str(item.get('source_path') or '')).expanduser()
+        if not (artist and album and title and source.is_file()):
+            errors += 1
+            print(f'[proxy][skip] sorgente mancante o metadati incompleti: {artist} — {album} — {title} ({source})',
+                  file=sys.stderr)
+            continue
+        try:
+            source = source.resolve()
+            st = source.stat()
+            tags = probe(source)
+        except Exception as exc:
+            errors += 1
+            print(f'[ERRORE] lettura sorgente proxy {source}: {exc}', file=sys.stderr)
+            continue
+
+        unchanged_source = (int(item.get('source_size') or -1) == st.st_size and
+                            abs(float(item.get('source_mtime') or 0) - st.st_mtime) < 0.01)
+        tagged_title = str(tags.get('title') or '').strip()
+        source_title = tagged_title or (str(item.get('source_title') or '').strip()
+                                        if unchanged_source else '')
+        target_title_keys = set(_title_match_keys(title))
+        if not source_title or not target_title_keys.intersection(_title_match_keys(source_title)):
+            errors += 1
+            print(f'[proxy][skip] {source}: il titolo del file non corrisponde più a {title!r}', file=sys.stderr)
+            continue
+        source_parts = _track_artist_components(tags, _LIB_ARTIST_NAME_MAP)
+        if not source_parts:
+            if unchanged_source and item.get('artist_evidence') == 'Navidrome media_file.artist':
+                source_parts = _clean_artist_tag_components(item.get('source_artist'), _LIB_ARTIST_NAME_MAP)
+        target_parts = _clean_artist_tag_components(artist, _LIB_ARTIST_NAME_MAP) or [artist]
+        target_artist_keys = set().union(*(_spotify_proxy_artist_keys(x) for x in target_parts))
+        source_artist_keys = set().union(*(_spotify_proxy_artist_keys(x) for x in source_parts)) if source_parts else set()
+        if not source_artist_keys or not target_artist_keys.intersection(source_artist_keys):
+            errors += 1
+            actual = ', '.join(source_parts) if source_parts else 'credito ARTIST/ARTISTS assente'
+            print(f'[proxy][skip] {source}: credito traccia {actual!r} non corrisponde a Spotify {artist!r}',
+                  file=sys.stderr)
+            continue
+
+        artist_dir = _proxy_safe_component(artist)
+        album_dir = _proxy_safe_component(album)
+        title_file = _proxy_safe_component(title)
+        key_digest = hashlib.sha1('\0'.join((_spotify_proxy_norm(artist),
+                                              _spotify_proxy_norm(album),
+                                              _spotify_proxy_norm(title))).encode('utf-8')).hexdigest()[:8]
+        dest = output_root / '_missing_tracks' / artist_dir / album_dir / f'{title_file} [{key_digest}].mp3'
+        try:
+            dest.resolve().relative_to(output_root)
+        except ValueError:
+            errors += 1
+            print(f'[proxy][skip] destinazione non sicura: {dest}', file=sys.stderr)
+            continue
+        dest_key = str(dest.relative_to(output_root)).casefold()
+        if dest_key in seen_destinations:
+            skipped += 1
+            continue
+        seen_destinations.add(dest_key)
+        proxy_rel = dest.relative_to(output_root).as_posix()
+        prior = old_by_proxy.get(proxy_rel, {})
+        same_source = str(prior.get('source') or '') == str(source)
+        same_snapshot = (int(prior.get('source_size') or -1) == st.st_size and
+                         abs(float(prior.get('source_mtime') or 0) - st.st_mtime) < 0.01)
+        same_encoding = ({k: prior.get(k) for k in ('codec', 'bitrate', 'channels')} == encoding)
+        try:
+            if (dest.is_file() and dest.stat().st_size > 4096 and same_source and
+                    same_snapshot and same_encoding):
+                skipped += 1
+            elif dry_run:
+                print(f'[dry-run] {source} -> {dest} [{artist} — {album} — {title}]')
+                created += 1
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_name(f'.{dest.stem}.tmp-{os.getpid()}.mp3')
+                clean_meta = lambda value: re.sub(r'[\x00-\x1f\x7f]+', ' ', str(value or '')).strip()
+                cmd = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(source),
+                       '-map', '0:a:0', '-map_metadata', '-1', '-vn', '-sn', '-dn',
+                       '-c:a', 'libmp3lame', '-b:a', bitrate, '-ac', str(channels),
+                       '-id3v2_version', '3', '-write_id3v1', '1',
+                       '-metadata', f'title={clean_meta(title)}', '-metadata', f'artist={clean_meta(artist)}',
+                       '-metadata', f'album={clean_meta(album)}',
+                       '-metadata', f'album_artist={clean_meta(item.get("album_artist") or artist)}',
+                       '-f', 'mp3', str(tmp)]
+                try:
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+                    if result.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 4096:
+                        raise RuntimeError((result.stderr or f'ffmpeg exit {result.returncode}').strip()[:500])
+                    if not _ffprobe_raw(str(tmp)):
+                        raise RuntimeError('ffprobe non riesce a leggere il proxy MP3 generato')
+                    os.replace(tmp, dest)
+                    try:
+                        os.utime(dest, (st.st_atime, st.st_mtime))
+                    except OSError:
+                        pass
+                    created += 1
+                finally:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except Exception as exc:
+            errors += 1
+            print(f'[ERRORE] proxy-traccia {source}: {exc}', file=sys.stderr)
+            continue
+
+        new_entries.append({
+            'source': str(source), 'source_kind': 'auto_missing_track', 'catalog_version': 2,
+            'proxy': proxy_rel,
+            'artist': artist, 'album_artist': str(item.get('album_artist') or artist).strip(),
+            'album': album, 'title': title, 'source_artist': ', '.join(source_parts),
+            'source_size': st.st_size, 'source_mtime': st.st_mtime,
+            'codec': encoding['codec'], 'bitrate': encoding['bitrate'],
+            'channels': encoding['channels'],
+            'favorite': prior.get('favorite') if isinstance(prior, dict) else None,
+        })
+        if identity:
+            processed_keys.add(identity)
+
+    retained_entries = []
+    obsolete_entries = []
+    for entry in old_auto_entries:
+        identity = _spotify_proxy_track_identity(entry)
+        if not identity:
+            retained_entries.append(entry)
+        elif identity in processed_keys:
+            continue  # replaced by the newly verified manifest entry
+        elif identity in requested_keys or not SPOTIFY_PROXY_AUTOTRACKS_AUTHORITATIVE:
+            # Keep a previously verified proxy when the current source temporarily cannot
+            # be reached or rechecked; partial scans are explicitly additive.
+            retained_entries.append(entry)
+        else:
+            obsolete_entries.append(entry)
+
+    removed = 0
+    if obsolete_entries and not dry_run:
+        for entry in obsolete_entries:
+            target = _safe_proxy_manifest_path(output_root, entry.get('proxy'))
+            if target is None:
+                errors += 1
+                retained_entries.append(entry)
+                print(f"[warn] proxy obsoleto non rimosso: percorso manifest non sicuro ({entry.get('proxy')})",
+                      file=sys.stderr)
+                continue
+            try:
+                if target.is_file():
+                    target.unlink()
+                    removed += 1
+            except OSError as exc:
+                errors += 1
+                retained_entries.append(entry)
+                print(f'[warn] impossibile rimuovere proxy obsoleto {target}: {exc}', file=sys.stderr)
+
+    combined = old_non_auto_entries + retained_entries + new_entries
+    if not dry_run:
+        _proxy_manifest_save(output_root, root, combined)
+        if combined or removed:
+            fav_result = _sync_proxy_favorites_entries(combined, root, output_root,
+                                                       dry_run=False, save_manifest=False)
+            if fav_result.get('errors'):
+                print('[warn] proxy aggiornati, ma liked.m3u non aggiornato per un errore Navidrome; '
+                      'il manifest resta disponibile per il prossimo tentativo', file=sys.stderr)
+    else:
+        print(f'[dry-run] {len(requested)} proxy-traccia candidati; nessun MP3 o manifest scritto')
+        if obsolete_entries:
+            print(f'[dry-run] {len(obsolete_entries)} proxy automatici obsoleti verrebbero rimossi')
+    flush_probe_cache()
+    print(f'[i] proxy-traccia da Navidrome: {created} creati/da creare, {skipped} già aggiornati, '
+          f'{errors} errori, {removed} proxy obsoleti rimossi')
+    return {'created': created, 'skipped': skipped, 'errors': errors,
+            'tracks': len(new_entries), 'removed': removed}
+
+
+def run_build_spotify_proxies(dry_run=False, library_root=None):
+    """Build legacy album proxies plus catalog-verified unsupported Navidrome track proxies."""
+    album_result = _run_build_spotify_album_proxies(dry_run=dry_run, library_root=library_root)
+    track_result = _build_spotify_missing_track_proxies(dry_run=dry_run, library_root=library_root)
+    if not isinstance(album_result, dict):
+        album_result = {'created': 0, 'skipped': 0, 'errors': 1}
+    if not isinstance(track_result, dict):
+        track_result = {'created': 0, 'skipped': 0, 'errors': 1}
+    return {
+        'created': int(album_result.get('created', 0) or 0) + int(track_result.get('created', 0) or 0),
+        'skipped': int(album_result.get('skipped', 0) or 0) + int(track_result.get('skipped', 0) or 0),
+        'errors': int(album_result.get('errors', 0) or 0) + int(track_result.get('errors', 0) or 0),
+        'tracks': int(track_result.get('tracks', 0) or 0),
+        'album_result': album_result,
+        'track_result': track_result,
+    }
+
 
 
 
@@ -25904,9 +29377,27 @@ def _lidarr_artist_for_local_album(album_title, albumartist_values, track_artist
 
     if len(by_name) == 1:
         rows = next(iter(by_name.values()))
+        # A unique album title is NOT enough to overwrite a contradictory local artist.
+        # "nightlife" exists in Lidarr under Vantage, but the local album lives in
+        # yuragi/ and all filenames carry " - yuragi". Returning the sole title candidate
+        # here silently changed all four track credits to Vantage. Keep the folder identity
+        # authoritative unless the strong Release Group MBID identifies the catalog row.
+        candidate_artist = preferred_lidarr_display(rows)
+        folder_value = str(folder_artist or '').strip()
+        folder_key = _lidarr_artist_identity_key(folder_value)
+        generic_folder_keys = {'various artists', 'various', 'va', 'soundtrack',
+                               'soundtracks', 'compilation', 'compilations'}
+        if (folder_value and folder_key not in generic_folder_keys and
+                match_kind != 'Release Group MBID' and
+                not (_lidarr_artist_equivalent(folder_value, candidate_artist,
+                                               alias_map, alias_groups) or
+                     _lidarr_artist_credit_matches_primary(folder_value, candidate_artist,
+                                                            alias_map, alias_groups))):
+            return None, (f'{match_kind}+conflitto cartella artista '
+                           f'({folder_value} != {candidate_artist}); correzione tag saltata')
         # If Lidarr itself has punctuation-duplicate artist records, prefer the entity
         # with the larger catalogue, rather than whichever duplicate appears first.
-        return preferred_lidarr_display(rows), match_kind
+        return candidate_artist, match_kind
 
     # If the album name is shared by artists, only use strong existing album-artist/folder
     # evidence to disambiguate. Track artists are a secondary signal because they may be
@@ -26286,6 +29777,20 @@ def run_lidarr_artist_tag_repair(apply=False, base=None, url=None, api_key=None)
                 ambiguous += 1
             else:
                 unmatched += 1
+            continue
+        trusted_artist_name_map = {norm(name): name for name in trusted_artist_names}
+        chosen_credit_parts = _albumartist_credit_parts(chosen_artist, trusted_artist_name_map)
+        if (_compilation_generic_albumartist([{'albumartist': chosen_artist}],
+                                             trusted_artist_name_map)
+                or len(chosen_credit_parts) > 1):
+            # A compilation-level Lidarr artist is not a track performer. Do not write
+            # Various Artists (or a full multi-artist release credit) into ARTIST, and
+            # do not collapse each per-folder ALBUMARTIST independently. The final
+            # compilation_albumartists pass builds one shared release credit instead.
+            matched += 1
+            progress.clear()
+            print(f'[i] Lidarr tag repair: credito compilation/multi-artista preservato per '
+                  f'{album_root} ({chosen_artist}); ARTIST di traccia non modificati')
             continue
         track_backed_artist = _collapse_track_backed_redundant_credit(
             chosen_artist, [tags for _path, tags in per_file], {})
@@ -27215,7 +30720,7 @@ def _ensure_red1_storage_ready(args):
         args.dedupe_playlists or args.dedupe_releases or args.dedupe_tracks or args.mp3_vs_flac or
         args.fix_collab_artists or args.clean_empty or args.flac_16bit or args.fix_flac_safe or
         args.lidarr_folder_fix or args.lidarr_import_slskd or args.sync_proxy_favorites or
-        args.build_spotify_proxies or args.sync_spotify_proxy_config or bool(args.csv) or
+        args.build_spotify_proxies or args.sync_spotify_proxy_config or args.metadata_exhaustive or bool(args.csv) or
         (not args.fetch_login and not args.fetch_list and not args.fetch_check and
          not args.fetch_status and not args.fetch_only and args.lb_dedup is None and args.fix_all_playlist_owners is None)
     )
@@ -27317,6 +30822,62 @@ def _run(args):
         SYNC_STATE = json.loads(SYNC_FILE.read_text())
     except Exception:
         SYNC_STATE = {}
+
+    if args.metadata_exhaustive:
+        incompatible = (args.all or args.sync_only or args.playlists or args.fetch or args.fetch_only
+                        or args.lidarr_sync or args.dedupe_playlists or args.dedupe_releases
+                        or args.dedupe_tracks or args.mp3_vs_flac or args.repair_album_groups
+                        or args.diagnose_album_splits or args.star_liked or args.sync_spotify_proxy_config
+                        or args.build_spotify_proxies or args.sync_proxy_favorites or bool(args.csv)
+                        or bool(args.album) or bool(args.artist) or args.skip_date_heal)
+        if incompatible:
+            raise SystemExit("[ERRORE] --metadata-exhaustive è una modalità standalone: "
+                             'non combinarla con playlist, --all, Lidarr, dedupe o proxy.')
+        global _MB_EXHAUSTIVE_MODE, _MB_EXHAUSTIVE_STANDALONE, _MB_EXHAUSTIVE_EMPTY_SEARCHES
+        global _MB_EXHAUSTIVE_EMPTY_YEAR_GROUPS, _MB_EXHAUSTIVE_EMPTY_RELEASE_LINKS
+        global _MB_EXHAUSTIVE_MAX_OUTAGE_SECONDS
+        if not math.isfinite(float(args.metadata_max_outage_minutes)) or args.metadata_max_outage_minutes < 0:
+            raise SystemExit('[ERRORE] --metadata-max-outage-minutes deve essere >= 0 (0 = senza limite).')
+        _MB_EXHAUSTIVE_MAX_OUTAGE_SECONDS[0] = float(args.metadata_max_outage_minutes) * 60.0
+        _MB_EXHAUSTIVE_OUTAGE_STARTED[0] = 0.0
+        _MB_EXHAUSTIVE_FAILURES[0] = 0
+        _MB_EXHAUSTIVE_LAST_STATUS_AT[0] = 0.0
+        _MB_EXHAUSTIVE_CURRENT_ALBUM[0] = ''
+        _MB_EXHAUSTIVE_CHECKPOINT_CALLBACK[0] = None
+        _MB_EXHAUSTIVE_CONTINUE_PIPELINE[0] = False
+        _MB_EXHAUSTIVE_PAUSED[0] = False
+        _MB_EXHAUSTIVE_STANDALONE = True
+        _MB_EXHAUSTIVE_EMPTY_SEARCHES.clear()
+        _MB_EXHAUSTIVE_EMPTY_YEAR_GROUPS.clear()
+        _MB_EXHAUSTIVE_EMPTY_RELEASE_LINKS.clear()
+        _MB_EXHAUSTIVE_MODE = True
+        _PHASE_PROGRESS_TOTAL = 4 if (not args.dry_run and SUBSONIC_PASS and not args.no_scan) else 3
+        outage_limit = (f'{args.metadata_max_outage_minutes:g} min' if args.metadata_max_outage_minutes
+                        else 'nessun limite')
+        print("[i] modalità metadata: date originali esaustive via MusicBrainz + album type dai tag locali; "
+              'backoff progressivo e checkpoint riguardano soltanto le date; '
+              f'pausa date_heal dopo {outage_limit} senza MusicBrainz. '
+              f'Fallback date_heal: {", ".join(_mb_fallback_bases()) if _mb_fallback_bases() else "disattivato"}. '
+              'album_type_sync non usa API e continua anche se date_heal va in pausa.',
+              file=sys.stderr, flush=True)
+        date_result = run_phase('date_heal_exhaustive', run_date_heal,
+                                args.dry_run, base=args.library_root or LIBRARY_ROOT)
+        # The type phase only normalizes existing tags and is independent of MusicBrainz.
+        type_result = run_phase('album_type_sync_local_tags', run_album_type_sync,
+                                args.dry_run, base=args.library_root or LIBRARY_ROOT)
+        for phase_name, phase_result in (('date_heal', date_result), ('album_type_sync', type_result)):
+            if isinstance(phase_result, dict):
+                print(f'[metadata-exhaustive] {phase_name}: {phase_result}', flush=True)
+        if not args.dry_run and not args.no_scan:
+            if SUBSONIC_PASS:
+                run_phase('navidrome_scan_metadata', run_navidrome_scan,
+                          full_scan=False, prune_refs=False)
+            else:
+                print('[warn] tag aggiornati, ma scan Navidrome non avviato: ND_PASS non configurata',
+                      file=sys.stderr, flush=True)
+        if _RUN_FAILED_PHASES:
+            raise SystemExit(1)
+        return
 
     # sel e' gia' stato risolto prima della prima intestazione di fase.
 
@@ -27480,6 +31041,22 @@ def _run(args):
             raise SystemExit(1)
         return
     if args.sync_spotify_proxy_config and not args.all:
+        # With --apply, refresh Exportify through the saved browser sessions before
+        # comparing the local catalogue. Then extract the ZIP snapshot into EXPORTIFY_DIR;
+        # the proxy scanner reads those actual CSVs, not an API catalog or a missing-track list.
+        if not args.csv and not args.no_unzip:
+            if args.apply and not args.dry_run and _has_fetch_credentials(sel):
+                _fetch_for_run(args, sel)
+            elif args.apply and not args.dry_run:
+                print('[warn] nessuna sessione Exportify disponibile: uso gli ultimi CSV/ZIP estratti; '
+                      'il confronto riflette quello snapshot, non un fetch appena eseguito.',
+                      file=sys.stderr, flush=True)
+            run_phase('unzip_and_prune_csv', unzip_exportify, args.zip, EXPORTIFY_DIR, sel,
+                      warn_stale=bool(args.apply and not args.dry_run))
+        elif args.csv:
+            print('[warn] --sync-spotify-proxy-config legge il catalogo dai CSV estratti in '
+                  f'{EXPORTIFY_DIR}; i CSV posizionali non sostituiscono l’export completo.',
+                  file=sys.stderr, flush=True)
         result = run_phase('sync_spotify_proxy_config', run_sync_spotify_proxy_config,
                            dry_run=not args.apply or args.dry_run,
                            apply=args.apply and not args.dry_run,
@@ -27589,6 +31166,8 @@ def _run(args):
 
     if args.unify_only:
         run_phase('album_unify', run_unify, args.dry_run)
+        run_phase('compilation_albumartists', run_compilation_albumartists,
+                  args.dry_run, base=args.library_root or LIBRARY_ROOT)
         if not args.dry_run and not args.no_scan:
             run_phase('navidrome_scan', run_navidrome_scan)
         return
@@ -27653,10 +31232,49 @@ def _run(args):
             SYNC_FILE.parent.mkdir(parents=True, exist_ok=True)
             _write_json_atomic(SYNC_FILE, SYNC_STATE, ensure_ascii=False)
 
-        if not args.skip_date_heal:
-            run_phase('date_heal', run_date_heal, args.dry_run)
+        if args.all:
+            if not math.isfinite(float(args.metadata_max_outage_minutes)) or args.metadata_max_outage_minutes < 0:
+                raise SystemExit('[ERRORE] --metadata-max-outage-minutes deve essere >= 0 (0 = senza limite).')
+            _MB_EXHAUSTIVE_MODE = True
+            _MB_EXHAUSTIVE_STANDALONE = False
+            _MB_EXHAUSTIVE_CONTINUE_PIPELINE[0] = True
+            _MB_EXHAUSTIVE_PAUSED[0] = False
+            _MB_EXHAUSTIVE_MAX_OUTAGE_SECONDS[0] = float(args.metadata_max_outage_minutes) * 60.0
+            _MB_EXHAUSTIVE_OUTAGE_STARTED[0] = 0.0
+            _MB_EXHAUSTIVE_FAILURES[0] = 0
+            _MB_EXHAUSTIVE_LAST_STATUS_AT[0] = 0.0
+            _MB_EXHAUSTIVE_CURRENT_ALBUM[0] = ''
+            _MB_EXHAUSTIVE_CHECKPOINT_CALLBACK[0] = None
+            _MB_EXHAUSTIVE_EMPTY_SEARCHES.clear()
+            _MB_EXHAUSTIVE_EMPTY_YEAR_GROUPS.clear()
+            _MB_EXHAUSTIVE_EMPTY_RELEASE_LINKS.clear()
+            outage_limit = (f'{args.metadata_max_outage_minutes:g} min'
+                            if args.metadata_max_outage_minutes else 'nessun limite')
+            print('[i] --all: date_heal usa MusicBrainz in modalità esaustiva; '
+                  f'checkpoint ogni 10 album e pausa dopo {outage_limit} senza MusicBrainz. '
+                  'album_type_sync conserva la priorità dei tag esistenti; solo per i tipi '
+                  'mancanti prova MusicBrainz e poi il consenso Deezer+TheAudioDB. '
+                  'Il fallback gratuito prosegue anche se date_heal è in pausa. '
+                  f'Fallback date_heal: {", ".join(_mb_fallback_bases()) if _mb_fallback_bases() else "disattivato"}.',
+                  file=sys.stderr, flush=True)
 
-        run_phase('album_type_sync', run_album_type_sync, args.dry_run)
+        try:
+            if not args.skip_date_heal:
+                run_phase('date_heal_exhaustive' if args.all else 'date_heal',
+                          run_date_heal, args.dry_run)
+
+            # Album type normalization uses only existing MUSICBRAINZ_ALBUMTYPE tags and
+            # the configured precedence. It is intentionally independent from the
+            # MusicBrainz availability required by date_heal.
+            run_phase('album_type_sync_local_tags', run_album_type_sync,
+                      args.dry_run)
+        finally:
+            if args.all:
+                _MB_EXHAUSTIVE_MODE = False
+                _MB_EXHAUSTIVE_STANDALONE = False
+                _MB_EXHAUSTIVE_CONTINUE_PIPELINE[0] = False
+                _MB_EXHAUSTIVE_CHECKPOINT_CALLBACK[0] = None
+                _MB_EXHAUSTIVE_CURRENT_ALBUM[0] = ''
 
         if not args.skip_romaji:
             run_phase('romaji_tags', run_romaji_tags, args.dry_run)
@@ -27679,6 +31297,13 @@ def _run(args):
             run_phase('dedupe_cross_album_tracks', run_dedupe_cross_album_tracks,
                       args.apply and not args.dry_run, args.hard_delete,
                       base=args.library_root or LIBRARY_ROOT)
+
+        # Recombine multi-author releases split into per-artist folders only after all
+        # single-artist name repairs have finished. ARTIST remains the track performer;
+        # a common multi-value ALBUMARTIST is the release-level identity for Navidrome.
+        if not args.skip_unify and not (args.all and args.lidarr_sync):
+            run_phase('compilation_albumartists', run_compilation_albumartists,
+                      args.dry_run, base=args.library_root or LIBRARY_ROOT)
 
         if not args.skip_fix_dates:
             run_phase('fix_date_tags', run_fix_dates, args.dry_run)
@@ -27780,9 +31405,48 @@ def _run(args):
         if not isinstance(result, dict) or result.get('errors'):
             print('[ERRORE] Lidarr sync incompleto: controllare risultati e rilanciare dopo la correzione.',
                   file=sys.stderr)
+        # Lidarr's optional tag repair is a later writer than album_unify. It can
+        # collapse each per-folder part of a compilation back to its generic catalog
+        # artist (usually Various Artists). Rebuild the shared compilation credit only
+        # after that writer has finished, then rescan so Navidrome sees the common key.
+        if args.all and not args.skip_unify:
+            compilation_result = run_phase(
+                'compilation_albumartists', run_compilation_albumartists,
+                args.dry_run, base=args.library_root or LIBRARY_ROOT)
+            if (not args.dry_run and not args.no_scan
+                    and (SUBSONIC_PASS or any(k.startswith('ND_PASS_') and v
+                                               for k, v in os.environ.items()))
+                    and isinstance(compilation_result, dict)
+                    and int(compilation_result.get('files') or 0) > 0):
+                _phase_plan_reserve(1, 'scan Navidrome dopo ricomposizione compilation')
+                run_phase('navidrome_scan_after_compilation_albumartists', run_navidrome_scan,
+                          full_scan=False, prune_refs=False)
 
     # Tag repair/bilingual/post-tag scan hanno ormai restituito il numero effettivo di fasi.
     _rebase_phase_progress_total(_remaining_phase_budget_after_lidarr(args), 'Lidarr')
+
+    # I proxy automatici confrontano i file locali non supportati con le tracce nei CSV Exportify.
+    # Il manifest rimappa poi le righe Local Files esportate da Spotify ai file originali Navidrome.
+    if args.all and SPOTIFY_LOCAL_PROXY_CONFIG.get('enabled', True):
+        apply_proxy = args.apply and not args.dry_run
+        if SPOTIFY_LOCAL_PROXY_CONFIG.get('auto_sync', True):
+            proxy_sync = run_phase(
+                'sync_spotify_proxy_config', run_sync_spotify_proxy_config,
+                dry_run=not apply_proxy, apply=apply_proxy,
+                library_root=args.library_root, limit=args.proxy_limit,
+                force_refresh=args.proxy_force_refresh, report_path=args.proxy_report)
+            if isinstance(proxy_sync, dict) and (proxy_sync.get('errors') or proxy_sync.get('partial')):
+                print('[warn] confronto Exportify incompleto; il registro resta non autorevole e i proxy precedenti non vengono potati.',
+                      file=sys.stderr, flush=True)
+        else:
+            print('[i] SPOTIFY_LOCAL_PROXY.auto_sync=false: scansione catalogo saltata; elaboro gli album gia\u0300 presenti in albums.',
+                  flush=True)
+        proxy_build = run_phase(
+            'build_spotify_local_proxies', run_build_spotify_proxies,
+            dry_run=not apply_proxy, library_root=args.library_root)
+        if not isinstance(proxy_build, dict) or proxy_build.get('errors'):
+            print('[ERRORE] generazione proxy Spotify incompleta; controllare il log della fase.',
+                  file=sys.stderr, flush=True)
 
     # Come MusicBee 'Update Missing Artwork': cerca cover mancanti, salva cover folder e
     # incorpora/propaga l'immagine nei file che ne sono sprovvisti. Rispetta le cover esistenti.
@@ -27806,30 +31470,7 @@ def _run(args):
             else:
                 run_phase('navidrome_scan_after_artwork', run_navidrome_scan,
                           full_scan=False, prune_refs=False)
-    _rebase_phase_progress_total(_remaining_proxy_phase_budget(args), 'artwork/scan finale')
-    # I proxy Spotify fanno parte di --all: prima aggiorniamo l'elenco automatico degli album
-    # non presenti nel mercato configurato, poi convertiamo manual + auto_albums. Senza --apply
-    # entrambe le fasi sono preview; un errore Spotify non blocca la manutenzione principale.
-    if args.all and SPOTIFY_LOCAL_PROXY_CONFIG.get('enabled', True):
-        apply_proxy = args.apply and not args.dry_run
-        if SPOTIFY_LOCAL_PROXY_CONFIG.get('auto_sync', True):
-            proxy_sync = run_phase(
-                'sync_spotify_proxy_config', run_sync_spotify_proxy_config,
-                dry_run=not apply_proxy, apply=apply_proxy,
-                library_root=args.library_root, limit=args.proxy_limit,
-                force_refresh=args.proxy_force_refresh, report_path=args.proxy_report)
-            if isinstance(proxy_sync, dict) and proxy_sync.get('errors'):
-                print('[warn] scansione catalogo Spotify incompleta; auto_albums esistenti conservati. '
-                      'I proxy manuali vengono comunque elaborati.', file=sys.stderr, flush=True)
-        else:
-            print('[i] SPOTIFY_LOCAL_PROXY.auto_sync=false: aggiornamento automatico auto_albums saltato.',
-                  flush=True)
-        proxy_build = run_phase(
-            'build_spotify_local_proxies', run_build_spotify_proxies,
-            dry_run=not apply_proxy, library_root=args.library_root)
-        if not isinstance(proxy_build, dict) or proxy_build.get('errors'):
-            print('[ERRORE] generazione proxy Spotify incompleta; controllare il log della fase.',
-                  file=sys.stderr, flush=True)
+
 
 
 if __name__ == '__main__':
