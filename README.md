@@ -2,7 +2,9 @@
 
 `exportify_to_m3u.py` converte gli export Spotify/Exportify in playlist M3U per Navidrome e fornisce comandi per manutenzione dei tag, artwork, diagnosi, Lidarr e proxy Spotify.
 
-**Versione corrente: v0.181.** Il proxy Spotify confronta i file Navidrome non supportati con le tracce `spotify:track:` negli export Exportify, crea MP3 locali per quelle non rappresentate e rimappa le future URI `spotify:local:` al file originale (FLAC incluso). La manutenzione album conserva la priorità dei tag `MUSICBRAINZ_ALBUMTYPE` esistenti; quando un album non ha alcun tipo valido, prova MusicBrainz e, come fallback, richiede accordo fra Deezer e TheAudioDB. L'artwork usa Apple/iTunes, Deezer, TheAudioDB, Wikimedia Commons e Cover Art Archive/MusicBrainz quando sono disponibili ID affidabili; le fonti indipendenti devono concordare visivamente e non servono API a pagamento né credenziali Spotify.
+La riconciliazione dei brani usa prima le prove piu' forti (URI/ISRC, artista+album+titolo, filename e posizione); i fallback su durata richiedono identita' artista+titolazione esatta o album confermato e candidati univoci. Le ristampe ignorano soltanto suffissi di mastering o confezione esplicitamente riconosciuti: Live, Remix, EP, Single, capitoli/volumi e numeri romani restano distinti.
+
+**Versione corrente: v0.216.** Il proxy Spotify confronta i file Navidrome non supportati con le tracce `spotify:track:` negli export Exportify, crea MP3 locali per quelle non rappresentate e rimappa le future URI `spotify:local:` al file originale (FLAC incluso). La manutenzione completa il solo campo canonico `RELEASETYPE` (svuotando `MUSICBRAINZ_ALBUMTYPE`) e `GENRE` su ogni album: prima riusa i tag locali, poi consulta cataloghi gratuiti e usa `album` solo come fallback per il tipo release; per GENRE non inventa mai `Other` e rimuove tag generici come `Miscellaneous` e `Unknown`. Le copertine vengono ricercate tramite Spotify oEmbed (Album URI esatti e Track URI esatti per singoli dai CSV Exportify), Apple/iTunes, Deezer, TheAudioDB, Wikimedia Commons e Cover Art Archive/MusicBrainz; per i singoli Apple/iTunes interroga anche le tracce esatte; Google Images è l'ultimo fallback attivo per le cover mancanti e viene salvata soltanto un'immagine originale HTTPS che supera i controlli di formato, dimensione e proporzioni; per Tatsuro Yamashita / FOR YOU prova anche la scansione front 1982 verificata di We Are The Mutants, Recordlike/Akamai e Ticro/Shopify CDN, oltre a una copia alternativa eBay, con circuiti di rete separati e retry HTTPS diretto per gli host curati. Per anno e tipo release, Google Search è un fallback testuale separato, con risultati pertinenti e fonti autorevoli/corroborate, cache persistente e budget di 60 nuove identità per run. Dopo un `Connection refused`, l'artwork può passare a HTTPS diretto senza proxy per l'host interessato. I crediti artista supportano liste di almeno tre nomi separati da virgola e la riconciliazione univoca `kanji (romaji)`. La nuova fase featured aggiunge gli ospiti nei tag `ARTIST`/`ARTISTS` e rimuove `feat.`/`featuring`/`(with ...)` dal titolo solo dopo aver verificato la rilettura dei tag. Per album senza alcun anno, `date_heal` prova prima le date `Album Release Date` già presenti negli export Spotify/Exportify, poi Apple Music/iTunes e Deezer con identità esatta artista+album, infine `album.nfo` o l'anno esplicito nella cartella; per le colonne sonore videoludiche usa anche una lista di pubblicazioni curate e verificate. Le date della specifica edizione riempiono `DATE`/`RELEASEDATE`, mentre `ORIGINALDATE` viene scritto soltanto da fonti che provano l'anno della prima pubblicazione. Le ricerche esterne sono cacheate e limitate a 120 nuove coppie Apple/Deezer e 60 Google Search per esecuzione. La rete è gestita con backoff persistente MusicBrainz (inclusi errori DNS/TCP), fallback beta ufficiale, User-Agent e limite condiviso di 1,2 s; un proxy locale rifiutato può essere bypassato solo per la connessione HTTPS diretta agli host MusicBrainz ufficiali. I guasti DNS/routing artwork sospendono temporaneamente tutti i cataloghi invece di generare centinaia di richieste fallite. Google Search e Images condividono un throttle di 5 s e un cooldown persistente dopo 429/CAPTCHA; le ricerche Images per album/singolo usano fino a tre query esatte, con intenti distinti. Non vengono aggirati CAPTCHA o limiti del provider. Non servono API a pagamento né credenziali Spotify.
 
 ```bash
 python3 exportify_to_m3u.py --help
@@ -10,6 +12,503 @@ python3 exportify_to_m3u.py --version
 python3 exportify_to_m3u.py --changelog
 python3 exportify_to_m3u.py --init-env
 ```
+
+## v0.216 — edizioni anniversario composte e matching Live conservativo
+
+- Il matcher album normalizza anche le edizioni anniversario composte dentro le parentesi, come
+  `The Black Parade (20th Anniversary Deluxe Edition)`, verso il titolo base. Non rimuove i
+  numeri/etichette che distinguono davvero un'uscita: `(II)`, EP, Single, capitoli, volumi, Remix.
+- Il riuso della stessa registrazione da una cartella album gia' assegnata richiede marcatori di
+  versione album identici. La differenza Live/studio non e' piu' ignorata in questo passaggio;
+  soltanto il matcher dedicato posizione+durata puo' tollerarla quando verifica entrambi i segnali.
+- `CACHE_VERSION 30` ricostruisce l'indice locale dopo l'aggiornamento delle regole di matching.
+
+## v0.215 — audit raw RELEASETYPE, matching per posizione e cover dei singoli
+
+- La fase globale `release_type_global_audit` ispeziona i commenti FLAC grezzi tramite `metaflac`
+  e anche eventuali tag APEv2 paralleli. Rimuove i campi alias/duplicati e riscrive l'intero
+  album come un solo `RELEASETYPE=<tipo>`. Il log nomina ogni album verificato e mostra i campi
+  grezzi trovati negli album da riparare, cosi' un caso come `Cryptic Writings` e' identificabile
+  senza dedurre il risultato dal solo conteggio aggregato.
+- La corrispondenza titolo-indipendente per album Live ora accetta una cartella con nome base/anno
+  soltanto quando coincidono numero traccia/disco e durata compatibile. Questo serve anche per
+  titoli giapponesi/romanizzati su `MINT JAMS` e per tracce Live con nome diverso.
+- Se un file e' gia' assegnato a un'altra riga della stessa playlist, puo' essere riutilizzato solo
+  quando cartella artista, album fisico, titolo nativo/filename e versione della registrazione
+  confermano che e' proprio lo stesso file, anche in presenza di crediti featuring diversi.
+- Per le cartelle con un singolo brano, Spotify oEmbed puo' usare anche il Track URI esatto del CSV
+  Exportify quando non c'e' un Album URI univoco. Le cover prioritarie mancanti vengono cercate
+  prima di verificare le copertine locali gia' sane. I guasti di rete restano rinviati e non
+  vengono memorizzati come copertine assenti permanenti.
+- `CACHE_VERSION 29` ricostruisce l'indice artista/album/filename.
+
+## v0.214 — audit RELEASETYPE globale, matching release e recap generi
+
+- Aggiunta una fase indipendente `release_type_global_audit`, pianificata in `--all` e
+  `--metadata-exhaustive`: riapre i tag nativi di tutte le tracce supportate. Se trova un alias
+  residuo in un file, normalizza tutte le tracce supportate dell'album in un solo
+  `RELEASETYPE=<tipo>` e verifica il risultato con una nuova lettura Mutagen. I container Ogg
+  con intestazione non valida e i formati non scrivibili vengono saltati e segnalati senza
+  interrompere l'audit dell'intera libreria.
+- L'audit globale e' una fase distinta dalla manutenzione ordinaria: il riepilogo indica quanti
+  album sono stati controllati, normalizzati, quanti file sono stati riscritti/verificati e
+  quanti alias residui/errori sono rimasti.
+- Il riconoscimento degli alias copre varianti di `RELEASETYPE`, `MUSICBRAINZ_ALBUMTYPE` e
+  delle forme MusicBrainz release-group album-type, incluse grafie con spazi/underscore e
+  prefisso `WM/`.
+- Il matching del titolo aggiunge una chiave esatta senza il solo suffisso `Remaster` /
+  `Remastered` con anno. I prefissi di confezione `Deluxe Edition -`, `Expanded Edition -` e
+  `Bonus Track -` vengono rimossi soltanto dall'inizio del titolo; suffissi distintivi come
+  `Radio Remix`, `Live`, `Demo`, `Acoustic` e `Radio Edit` restano intatti.
+- Il riuso globale su album diversi richiede artista esatto, titolo esatto (con la sola
+  normalizzazione del suffisso di remaster) e durata compatibile. Quando la registrazione esiste
+  nella cartella dell'album richiesto, quella copia ha priorita' rispetto a compilation o altre
+  release; solo in sua assenza viene valutato il candidato cross-album univoco. Le versioni
+  Live/Remix/Demo/Acoustic/Radio Edit non vengono fuse. E' stato rimosso il vecchio lookup
+  album-blind fuzzy che poteva confondere due registrazioni simili dello stesso artista.
+- Aggiunto un fallback finale album+durata univoca per medley, live e titoli tradotti: cerca
+  solo nella stessa identita' album, tollera la sola differenza Live e rifiuta durate duplicate
+  o ambigue. La posizione traccia+durata resta il criterio preferito quando disponibile.
+- La protezione album impedisce che `norm()` elimini parentesi significative e confonda, ad
+  esempio, `Crystal Castles (II)` con `Crystal Castles`; il riconoscimento bilingue resta attivo
+  quando la parentesi contiene una traduzione esplicita condivisa. EP, Single, Live, Remix,
+  numeri di capitolo/volume e numeri romani restano distinti.
+- Spotify oEmbed e' una fonte artwork aggiuntiva: usa soltanto l'Album URI esatto trovato nei
+  CSV Exportify, richiede titolo/artista coerenti e accetta URL HTTPS del CDN Spotify con
+  immagine quadrata e dimensioni sufficienti. L'indice URI legge sempre i CSV, anche se il
+  brano e' gia' presente in libreria e quindi assente dai metadati dei brani mancanti. Cache
+  artwork v15: conserva le cover verificate e riprova i vecchi risultati negativi.
+- Il recap finale raggruppa i generi per parent, mostra il totale dei generi e il numero di
+  generi genitori, poi elenca i derivati in ordine alfabetico. Le statistiche usano verde
+  grassetto per l'intestazione e giallo grassetto per contatori e famiglie; i nomi artista
+  come `C418` non vengono colorati come etichette operative. `Garage` e' incluso anche nella
+  famiglia Rock.
+- Fallback finale artista+titolo esatti quando il nome album e' un alias o una traduzione: verifica
+  artista, titolo e marcatori di versione, privilegia la cartella album richiesta e protegge le
+  parentesi di edizione. Fuori dalla cartella dello stesso album richiede anche durata compatibile
+  e un solo candidato globale; senza durata non attraversa mai album diversi.
+- `CACHE_VERSION=28` ricostruisce l'indice playlist/artista/filename con le nuove regole.
+
+## v0.213 — migrazione RELEASETYPE completa, artwork singoli e matching collaborazioni
+
+- La fase `--metadata-exhaustive` (e `--all`) verifica ora il tag RELEASETYPE nativo in ogni
+  file audio di ogni album. Se trova anche un solo alias `MUSICBRAINZ_ALBUMTYPE` o un altro
+  campo legacy, riscrive tutte le tracce dell'album con un unico `RELEASETYPE=<tipo>` e verifica
+  che gli alias siano stati eliminati. Questo corregge anche i casi in cui ffprobe/il probe cache
+  nascondono un campo legacy, ad esempio `RELEASETYPE=album` insieme a
+  `MUSICBRAINZ_ALBUMTYPE=single`.
+- Il probe cache passa a v11 e conserva gli alias plurali per la diagnosi; il controllo raw
+  Mutagen rimane comunque la fonte autorevole per decidere se riscrivere i tag.
+- Per le pubblicazioni con una sola traccia, Apple/iTunes viene interrogato anche tramite
+  `entity=song`: la ricerca richiede artista e titolo/collection esatti e accetta una sola
+  immagine solo con score >=0,995, host Apple, dimensioni sufficienti e forma quadrata.
+  Gli album multi-traccia continuano a richiedere la normale corroborazione multi-catalogo.
+- Google Images distingue ora le query per album e singolo e usa fino a tre query artista+titolo
+  con intenti differenti. Tutti i risultati mantengono le stesse verifiche HTTPS, contenuto,
+  dimensioni e proporzioni; throttle e cooldown condivisi restano attivi.
+- La cache artwork passa a v14: le cover verificate vengono conservate, mentre i vecchi risultati
+  negativi album vengono azzerati una volta per rieseguire la ricerca con le nuove fonti.
+  Gli album esplicitamente prioritizzati, come 2hollis / `jeans`, ignorano inoltre una cache
+  negativa precedente e arrivano effettivamente alla coda dei provider.
+- Il fallback filename può riconoscere una collaborazione quando il nome della cartella
+  artista coincide esattamente con uno dei componenti del credito finale, ad esempio
+  `JPEGMAFIA, Danny Brown` dentro `JPEGMAFIA/`. I nomi con virgole che identificano un singolo
+  artista non vengono spezzati. Il matching album ignora anche il solo suffisso
+  `Director's Cut`, ma conserva `DLC`, `EP`, `Single`, `Live`, numeri e numeri romani.
+- `CACHE_VERSION=26` forza una ricostruzione dell'indice artista/filename per rendere effettive
+  le nuove regole di matching.
+
+Per normalizzare i tag di tutti gli album senza eseguire il resto della sincronizzazione:
+
+```bash
+python3 exportify_to_m3u.py --metadata-exhaustive
+```
+
+Per l'artwork (inclusi i singoli e i precedenti risultati negativi):
+
+```bash
+python3 exportify_to_m3u.py --artwork-only --apply --no-scan
+```
+
+## v0.212 — resilienza rete, backoff persistente e Google Images prudente
+
+- MusicBrainz persiste ora anche il backoff degli errori DNS/TCP/timeout nel file condiviso
+  tra processi. Usa un backoff progressivo con jitter, interpreta `Retry-After` sia in secondi
+  sia come data HTTP e conserva il limite di 1 richiesta ogni 1,2 secondi, l'User-Agent
+  identificabile e il fallback ufficiale `beta.musicbrainz.org`.
+- Dopo un `Connection refused` del proxy locale, MusicBrainz prova una sola connessione HTTPS
+  diretta verso gli host ufficiali. Non cambia endpoint per aggirare un HTTP 429/503 e non
+  disattiva la rate limit.
+- Gli errori DNS e di routing attivano un circuito comune artwork: tutti i cataloghi si
+  fermano per 15/30/60/120/300 secondi e poi fanno una sola nuova prova. Gli errori di un
+  provider specifico restano isolati; un successo reale azzera il circuito temporaneo.
+- Google Search e Google Images condividono throttle e stato persistente tra run/processi:
+  intervallo minimo di 5 secondi, supporto completo a `Retry-After`, cooldown lungo dopo
+  429/CAPTCHA e nessun tentativo di aggiramento. La ricerca cover è ridotta da 8 a massimo
+  2 query esatte artista+album per pubblicazione.
+- Alla scadenza del cooldown provider, i contatori di errore non vengono azzerati: i fallimenti
+  ricorrenti fanno aumentare progressivamente il backoff.
+
+Nota: nessun client può impedire un outage DNS, una risposta 503 del servizio o un blocco
+429 imposto da Google. Queste modifiche riducono le richieste inutili e rendono il recupero
+più ordinato; se la rete dell'host è giù, serve comunque ripristinare connettività/DNS.
+
+## v0.211 — correzioni dopo il log reale v0.210
+
+- Il matcher album riconosce le edizioni retail con suffissi non identificativi come
+  `Deluxe Edition`, `Expanded Edition` e `2018 Remaster`, senza rimuovere `EP`, `Single`,
+  `Live`, `Remix`, numeri, volumi o numeri romani. `American Football (Deluxe Edition)`
+  ora corrisponde alla cartella `American Football`; `American Football EP` resta distinto.
+- Un `RELEASETYPE` esistente `single` viene riclassificato `album` se la cartella contiene
+  almeno 8 tracce; `ep` richiede almeno 12. Cue espliciti locali (EP, soundtrack, live,
+  collection, ecc.) prevalgono. È un fallback strutturale per gli outage MusicBrainz e
+  viene riportato separatamente nel riepilogo.
+- `2hollis / jeans` ha priorità fissa nella coda artwork ed è riprovato prima degli altri
+  album mancanti. Non viene aggirata la validazione della fonte o dell'immagine: se i
+  provider sono offline, l'album resta rinviato e non riceve una cache negativa.
+- La scrittura `GENRE` espande i parent e gli antenati, quindi rilegge il tag dal file per
+  verificare che la gerarchia sia realmente memorizzata. Il log v0.210 riportava 2.005 tag
+  aggiornati/riletti; la verifica puntuale dell'intera libreria richiede però una scansione
+  sul dispositivo che contiene i file audio.
+
+## v0.210 — artwork single/EP e verifica release anniversary
+
+- I cataloghi possono aggiungere il suffisso descrittivo `- Single` / `- EP` al titolo
+  (`jeans - Single` in Apple Music, per esempio). Il punteggio artwork rimuove soltanto
+  questo suffisso finale, così il singolo `jeans` di 2hollis può ottenere un match esatto
+  senza abbassare la soglia per album omonimi. La fonte singola è accettata soltanto per
+  release locali con una traccia, identità artista+titolo esatta, immagine valida e cover
+  quadrata ad alta risoluzione; gli album multi-traccia mantengono il consenso di due cataloghi.
+- La verifica MusicBrainz riconosce le edizioni anniversario sia con il titolo numerato sia
+  con il titolo del release-group originale: `Bad 25th Anniversary` viene collegato al gruppo
+  `Bad` e ai suoi release `Bad 25`, sempre con controllo dell'artista. Le cache negative di
+  ricerca precedenti a questa logica non vengono riutilizzate.
+- Una classificazione `Album` confermata da MusicBrainz non può essere sovrascritta da un
+  suggerimento Google Search discordante e meno autorevole.
+
+## v0.209 — gerarchia generi e matching album più preciso
+
+- Ogni sottogenere conserva il proprio tag e aggiunge i parent e gli antenati nella stessa
+  traccia (ad esempio `Acid House; House; Electronic`, `Alternative Rock; Alternative; Rock`,
+  `J-Pop; Pop; Asian Music; World Music`). La mappa copre 318 generi figli; i generi radice
+  restano autonomi. La gerarchia è aciclica e l'espansione è idempotente.
+- `--normalize-genres --apply` e `genre_sync` aggiornano anche i file con un GENRE già
+  valorizzato: i parent mancanti vengono aggiunti senza sostituire i sottogeneri specifici.
+  Il voto per scegliere il genere dell'album continua a usare soltanto le etichette originali,
+  evitando di contare più volte i parent ereditati.
+- Il matcher riconosce il prefisso artista ridondante nei titoli album solo se il residuo
+  corrisponde esattamente alla cartella locale (es. `Crystal Castles (II)` -> `(II)`). Non
+  confonde `(II)` con il disco self-titled `Crystal Castles`.
+- Le etichette `Single` / `EP` già presenti vengono riverificate contro l'esatto release-group
+  MusicBrainz. La classificazione ufficiale può correggere tag obsoleti; le ricerche positive e
+  negative sono cacheate e gli errori temporanei non vengono registrati come no-match.
+- La cache artwork passa allo schema v13: i vecchi no-result vengono ritentati una volta per
+  applicare il nuovo fallback retail per le release a traccia singola.
+
+## v0.207 — normalizzazione canonica dei generi
+
+- La normalizzazione `GENRE` converge le varianti ortografiche, i valori in minuscolo e i
+  sinonimi nella stessa etichetta inglese: `alt-pop` → `Alternative Pop`, `Drum And Bass` /
+  `drum n bass` → `Drum & Bass`, `EDM` resta `EDM`, `Hip Hop` → `Hip-Hop`, `UK Garage`
+  resta `UK Garage`, `Synthpop` → `Synth-Pop` e `Nu Jazz` → `Nu-Jazz`.
+- Gli elenchi composti vengono divisi in tag distinti: per esempio `Alternative & Indie` →
+  `Alternative; Indie`, `Jazz & Nu-Jazz` → `Jazz; Nu-Jazz`, `Soul / R&B / Pop` →
+  `Soul; R&B; Pop` e `Films/Games` / `Film/Videogiochi` → `Film Soundtrack; Videogame Soundtrack`.
+  I nomi di genere consolidati come `Drum & Bass`, `Rock & Roll` e `Chopped & Screwed`
+  non vengono spezzati.
+- Le traduzioni riconosciute vengono rese in inglese (`Classique` → `Classical`, `Canzone
+  d'autore` → `Singer-Songwriter`, `R&B contemporaneo` → `Contemporary R&B`). I valori
+  non musicali come artisti, luoghi, anni/decadi, formati e titoli di traccia vengono rimossi;
+  i due valori cirillici indicati sono eliminati esplicitamente.
+- Ogni parola viene scritta con iniziale maiuscola e gli acronimi standard restano corretti
+  (`EDM`, `IDM`, `EBM`, `R&B`, `UK`, `J-Pop`, ecc.). La fase `genre_sync` dentro `--all`
+  applica la stessa normalizzazione anche ai tag già esistenti, non soltanto a quelli vuoti.
+- Da v0.209 ogni traccia riceve anche la gerarchia dei parent genre: il sottogenere originale
+  resta sempre presente e vengono aggiunti tutti i livelli superiori. Le categorie radice come
+  `Rock`, `Pop`, `Electronic`, `Jazz`, `Classical` e `Hip-Hop` non vengono duplicate né
+  assegnate arbitrariamente a una categoria più generica.
+- Nuova utility `--normalize-genres`: anteprima predefinita, `--apply` scrive esclusivamente
+  `GENRE` senza ricerche online né modifiche a `RELEASETYPE`. Mostra una barra file; dopo le
+  modifiche, avvia una scan incrementale Navidrome salvo `--no-scan`.
+
+Anteprima dell'intera libreria:
+
+```bash
+python3 exportify_to_m3u.py --normalize-genres
+```
+
+Applicazione:
+
+```bash
+python3 exportify_to_m3u.py --normalize-genres --apply
+```
+
+## v0.206 — denominatore massimo delle fasi e riconciliazione completa
+
+- Quando una differenza Navidrome produce cartelle e file host effettivamente risolvibili, il piano riserva in anticipo il massimo di 20 cicli di riconciliazione, ciascuno composto da dieci fasi (nove riparazioni mirate e una scan incrementale).
+- I cicli non necessari vengono contrassegnati come `[saltata]` nel riepilogo, mantenendo numeri e denominatore massimo senza farlo aumentare a ogni ciclo.
+- Le fasi del proxy Spotify e le altre fasi con lavoro misurabile mantengono la barra con contatore `fase/numero massimo` e contatore interno, nello stesso formato e con la stessa palette.
+- La riparazione dei titoli corregge insieme `TITLE` e `TRACKNUMBER`, anche se `TITLE` era già stato parzialmente ripulito e il nome file conserva la struttura originale.
+
+## v0.205 — riparazione TITLE completa e piano fasi anticipato
+
+- La riparazione riconosce `NN - Titolo - Artista` prima nel tag `TITLE` e, se il tag è già
+  parzialmente pulito o assente, nel nome del file. Richiede comunque conferma dell'artista dai
+  tag o dalla cartella, quindi aggiorna `TITLE` e `TRACKNUMBER` nella stessa scrittura atomica.
+- Il numero viene sempre letto dal prefisso `NN`; il vecchio `TRACKNUMBER` viene sostituito,
+  conservando il totale (`1/09`), e i due campi vengono riletti e verificati dopo il commit.
+  Il nome/percorso del file resta invariato: si corregge il titolo audio mostrato dai player.
+- La comparazione del titolo usa Unicode NFC e spazi normalizzati, non matching fuzzy, così non
+  conserva prefissi o crediti residui che sembrano equivalenti dopo la normalizzazione.
+- Il piano iniziale comprende gli slot per le fasi opzionali conosciute: scansioni di fallback,
+  riparazioni tag Lidarr, scansioni dopo tag/compilation/featuring/artwork e pulizia M3U dopo fetch.
+  Se una condizione non si verifica, lo slot appare come saltato e i numeri successivi non cambiano.
+  I cicli di riconciliazione imprevedibili vengono prenotati appena il diff Navidrome li conferma.
+- Le barre proxy e le altre barre interne mostrano il conteggio lavoro `fatti/totale` e il contatore
+  fase `X/Y`, usando la stessa barra pinned, gli stessi colori e la stessa formattazione delle altre fasi.
+
+## v0.204 — scrittura TITLE/TRACKNUMBER e contatore fasi
+
+- La riparazione dei titoli strutturati scrive e verifica entrambi i campi TITLE e TRACKNUMBER con writer nativi per formato. Se TRACKNUMBER è già corretto ma TITLE no, corregge solo TITLE; se TITLE è corretto ma il numero è errato, corregge anche il numero. Conserva il totale N/T quando esiste.
+- Le fasi proxy mostrano barre di avanzamento con contatori per scansione Navidrome, confronto Exportify, verifica file e codifica MP3.
+- Il contatore di fase mostra X/Y in intestazione e barra pinned. Le fasi saltate conservano il loro slot numerico e non vengono rinumerate quelle successive.
+
+## v0.203 — alias multilingua, fingerprint album e numbering Aphex Twin
+
+- Quando un titolo Spotify e il `TITLE` locale sono nomi semanticamente diversi (non semplici
+  traslitterazioni), il matcher puo' recuperare il file con ISRC univoco se disponibile, oppure
+  con track/disc number e durata dentro una cartella album confermata. La durata deve essere
+  compatibile e le posizioni note non possono contraddirsi.
+- Se anche il nome album Spotify differisce dalla cartella locale, lo script confronta il
+  fingerprint delle durate dell'intero gruppo artista+album presente nello stesso CSV. Accetta
+  una cartella soltanto con almeno tre tracce distinte, copertura minima del 70% e un risultato
+  migliore di almeno due tracce rispetto alla seconda cartella candidata. Non basta una durata
+  coincidente o un titolo simile.
+- Gli album rinominati possono anche essere confermati da almeno due brani-ancora con titolo
+  esatto gia' associati alla stessa cartella; per il brano mancante serve comunque una posizione
+  o una durata compatibile. Le release Live/Remix/EP/Demo e gli altri marker incompatibili restano
+  separati.
+- Ogni corrispondenza forte appresa viene salvata in `TRACK_ALIASES` dentro `exportify_names.json`
+  una sola volta a fine generazione playlist. Il file conserva il path locale e il titolo locale;
+  i tag audio non vengono modificati. Gli alias con path non piu' esistente possono essere
+  aggiornati dopo una nuova scoperta automatica, mentre quelli marcati `method: "manual"` non
+  vengono sovrascritti.
+- Per aggiungere un alias manuale, la chiave e' `artista-normalizzato|||album-normalizzato|||titolo-spotify-normalizzato`.
+  Esempio (il path deve esistere dentro `LIBRARY_ROOT`):
+
+  ```json
+  {
+    "TRACK_ALIASES": {
+      "aphex twin|||selected ambient works volume ii|||20": {
+        "artist": "Aphex Twin",
+        "album": "Selected Ambient Works Volume II",
+        "title": "20",
+        "local_path": "/mnt/red1/homelab/MUSICA/Aphex Twin/Selected Ambient Works Volume II/CD2/07 - Match Sticks.flac",
+        "local_title": "Match Sticks",
+        "method": "manual"
+      }
+    }
+  }
+  ```
+- Per *Selected Ambient Works Volume II* sono supportate entrambe le varianti digitali. Se i
+  titoli conservano i numeri originali, #19 resta il buco di `Stone in Focus` e #20 -> CD2/7;
+  nella variante compatta senza quel brano, #19 puo' essere Hexagon (CD2/7). L'edizione expanded
+  2024 include invece `Stone in Focus` come #19: la durata (circa 10 minuti) la distingue da
+  Hexagon (circa 6 minuti). Per queste tracce la tolleranza durata e' piu' ampia (10 s) per
+  coprire differenze tra master CD e streaming; numero disco/traccia resta vincolante quando presente. Per #20–#24 la durata disambigua la numerazione originale da quella
+  compatta. Senza durata sufficiente, il matcher non indovina.
+- Il waveform puo' sciogliere un pareggio fra **file locali** (correlazione almeno 0,95) e,
+  quando l'export contiene `Track Preview URL`, confrontare temporaneamente un estratto Spotify
+  con qualunque segmento del file locale. Il preview e' opzionale/deprecato e spesso nullo:
+  se manca, non e' raggiungibile o non supera la soglia conservativa, non influenza il match.
+  L'MP3 temporaneo viene cancellato subito dopo la decodifica; non viene salvato o riprodotto.
+  Se due copie locali sono confermate come la stessa traccia, viene preferito il titolo bilingue
+  descrittivo invece di `Untitled`. Se la prova non e' univoca, il brano resta in `mancanti.txt`.
+- La cache ffprobe passa a v10 per conservare anche ISRC; verra'
+  ricostruita una volta al primo avvio di questa versione.
+
+## v0.202 — falsi mancanti tra edizioni, titoli strutturati, generi e statistiche
+
+- Una registrazione locale puo' comparire piu' volte nella stessa playlist perche' Spotify
+  esporta URI distinte su edizioni standard/deluxe/reissue. Il matcher riusa lo stesso file
+  soltanto se artista e titolo coincidono, le due release hanno la stessa identita' album e
+  anche la cartella locale conferma quel medesimo album. `American Football` e `American Football EP`
+  restano distinti.
+- Dopo il matching standard e' disponibile un indice stretto folder+filename: la cartella deve
+  confermare l'artista, il filename deve contenerlo come componente completa, e titolo e album
+  devono combaciare. Serve come fallback per i file con ARTIST/ARTISTS discordanti, senza modificare
+  i tag audio. `CACHE_VERSION=23` ricostruisce automaticamente l'indice.
+- `--repair-track-titles` riconosce i TITLE scritti come `01 - Song Title - Song Artist`.
+  Sposta il numero in TRACKNUMBER e conserva il solo titolo in TITLE; richiede conferma dell'artista
+  da ARTIST, ALBUMARTIST o cartella. Riempie ARTIST solo quando e' vuoto/generico. L'opzione mostra
+  un'anteprima per default; usare `--apply` per scrivere. E' inclusa in `--all` prima dell'indice.
+- GENRE rifiuta `Other`, `Misc`, `Miscellaneous`, `Unknown`, `Various` e altri valori generici.
+  I placeholder vengono rimossi anche quando accompagnano un genere valido: `Other; Rock` diventa
+  `Rock`. Se non esiste un genere descrittivo affidabile, il tag viene cancellato invece di inventare
+  `Other`. I generi validi specifici di ogni traccia vengono preservati.
+- Dopo il riepilogo tempi, stampa la lista dei generi descrittivi e i conteggi di album, artisti,
+  playlist M3U e brani unici, oltre al numero totale di file audio indicizzati.
+
+## v0.201 — matching filename multi-formato e cover FOR YOU con host aggiuntivi
+
+- La correzione per i tag ARTIST/ARTISTS discordanti ora riconosce il credito dell'artista
+  della cartella come componente completa in qualunque posizione del filename separato da
+  ` - `. La cartella artista viene aggiunta come chiave-candidata per quel file, ma il veto
+  dei tag resta attivo finché la query non conferma cartella artista, album e titolo esatti.
+  Copre anche `01 - Nu Genea - Album - 01 - Traccia` e `Artista - Album - 03 - Traccia`,
+  non soltanto il suffisso finale ` - Artista`. Non modifica i tag audio.
+- Il report `mancanti.txt` elenca per ogni album soltanto i file audio direttamente nella
+  cartella album e nelle sottocartelle disco riconosciute (CD1, Disc 2, Digital Media 01,
+  ecc.). Non attribuisce piu' album annidati o cartelle bonus non appartenenti all'album.
+- `山下達郎 (Tatsuro Yamashita) — FOR YOU` prova quattro immagini front di fonti diverse:
+  We Are The Mutants, Recordlike/Akamai, Ticro e infine eBay. Le fonti curate hanno Referer
+  coerente e retry HTTPS diretto dopo un rifiuto del proxy. Se la rete del server blocca tutti
+  gli host, la cover resta in attesa e verra' riprovata: non viene inventato un successo.
+- `CACHE_VERSION=22`: ricostruzione automatica dell'indice; non cancellare cache a mano.
+
+## v0.200 — correzione falsi mancanti, report conservativo e retry FOR YOU multi-host
+
+- Il matcher non rifiuta piu' un file soltanto perche' ARTIST/ARTISTS incorporato e' discordante
+  quando il file ha una prova indipendente completa: cartella artista esatta, suffisso filename
+  ` - Artista`, cartella album con identita' esatta e titolo filename esatto. L'eccezione vale
+  solo per quel file e non modifica i tag audio.
+- I crediti Exportify comma-separated possono usare una componente che esiste davvero nella
+  libreria anche se il guest non ha una propria cartella (es. `Fred again.., Jozzy`). I nomi
+  canonici protetti con virgola interna, come `Tyler, The Creator`, restano integri.
+- Una traccia ripetuta nella stessa playlist puo' riutilizzare il file quando la URI Spotify
+  `spotify:track:` e' identica. Una URI diversa continua a richiedere un secondo file/candidato.
+- `library_gap_report` non usa piu' somiglianze fuzzy per dichiarare presente un album:
+  richiede un'identita' esatta/alias o lo stesso titolo con soltanto un anno finale differente.
+  In questo modo `American Football EP` non viene piu' associato per somiglianza alla cartella
+  `American Football` dell'LP.
+- `山下達郎 (Tatsuro Yamashita) — FOR YOU` prova la copertina front originale del 1982 da
+  We Are The Mutants, poi una seconda immagine della stampa originale su un host differente.
+  Le immagini curate usano un circuito distinto da Google Images e tentano HTTPS diretto
+  dopo un rifiuto del proxy. Se entrambi gli host sono irraggiungibili, la cover resta in
+  attesa e verra' ritentata: il codice non puo' aggirare un blocco di rete generale.
+- `CACHE_VERSION=21`: il primo run ricostruisce l'indice matching; non serve cancellare cache
+  manualmente.
+
+## v0.199 — proxy piu' veloci e testo Unicode senza corruzione
+
+- La conversione non lancia piu' `ffprobe` dopo ogni invocazione ffmpeg: il file viene
+  controllato localmente verificando l'header ID3 e un frame MPEG valido. Riduce un
+  processo per ciascun proxy nuovo; ffmpeg resta limitato a un thread per contenere la CPU.
+- Ogni traccia effettivamente convertita mostra artista, album e titolo. Se una conversione
+  dura oltre 30 secondi, il log stampa un heartbeat con il brano in corso; il timeout
+  predefinito e' 300 secondi ed e' configurabile con `SPOTIFY_LOCAL_PROXY.ffmpeg_timeout_seconds`
+  (consentiti 60-3600 secondi). Ctrl+C termina/reap il processo ffmpeg corrente; i proxy
+  conclusi restano nel checkpoint append-only e vengono riutilizzati al rilancio.
+- I proxy scrivono ID3v2.3 Unicode e disabilitano ID3v1: quest'ultimo usa campi Latin-1
+  troppo corti e poteva alterare artisti/titoli giapponesi o con accenti. I metadati sono
+  normalizzati NFC. La firma `tag_format` registra il nuovo formato; i proxy legacy vengono
+  rigenerati soltanto quando il vecchio ID3v1 poteva troncare campi oltre 30 caratteri o
+  corrompere caratteri fuori da Latin-1. Gli altri proxy già validi vengono riutilizzati.
+- Terminale e log usano UTF-8 e `Tee` normalizza gli accenti in NFC, evitando testo
+  decomposto o visualmente incoerente. I percorsi originali non vengono normalizzati né
+  rinominati; la modifica riguarda soltanto l'output testuale e i tag dei proxy.
+
+## v0.198 — retry cover FOR YOU anche con cache negativa preesistente
+
+- La cache artwork passa alla versione 12: le vecchie risposte negative vengono azzerate una volta, così gli album rimasti senza cover possono attraversare la catena aggiornata con Google Images come fallback. Le verifiche positive delle cover sane e la cache separata delle immagini artista vengono conservate.
+- `山下達郎 (Tatsuro Yamashita) — FOR YOU` ignora selettivamente un eventuale no-result in cache e riprova la cover front verificata della LP originale 1982; non è necessario cancellare manualmente `.missing_artwork_cache.json`.
+- Il retry mirato non disattiva la cache globale e non forza una scansione illimitata: riguarda solo questo album noto; le altre ricerche continuano a rispettare batch, cooldown e limiti dei provider.
+
+## v0.197 — consenso dei tag release per traccia e fallback Google piu' affidabili:
+  - RELEASETYPE canonico prevale sugli alias MUSICBRAINZ_ALBUMTYPE per ogni traccia; gli alias
+    legacy servono soltanto se il tag canonico non contiene un valore valido. Il tipo album
+    viene scelto per maggioranza dei tag per traccia: un singolo valore Single isolato non
+    trasforma piu' un intero album in Single. In caso di parita' resta la priorita' semantica
+    collection > soundtrack > live > remix > mixtape > altri tipi > single > ep > album.
+  - La fase artwork usa la stessa selezione per album e considera incoerenti i tag per traccia.
+    Google Images parte da query artista+titolo esatti (anche nelle varianti bilingui), non da
+    un titolo generico che potrebbe restituire una cover di un altro artista.
+  - Per Tatsuro Yamashita / FOR YOU la cover front verificata dell'edizione LP 1982 viene
+    scaricata prima della entry CAA del CD 1997; il download pinned puo' fare un probe anche
+    durante il cooldown generale Google Images. Il file viene salvato solo dopo controlli
+    HTTPS, formato, byte, dimensioni e rapporto quadrato.
+  - CAPTCHA, redirect non consentiti e errori di rete attivano il cooldown Google, evitando
+    richieste ripetute. Le ricerche temporaneamente fallite restano ritentabili dopo un'ora;
+    non vengono cacheate come assenza definitiva per 30 giorni.
+
+## v0.195 — recupero anni release da Exportify e cataloghi pubblici, priorità OST videoludiche
+
+- `date_heal` costruisce una cache indicizzata degli export CSV usando `Album Name`, `Album Artist Name(s)` e `Album Release Date`. L'indice viene riutilizzato finché dimensione e data di modifica dei CSV non cambiano. Un anno Spotify viene assegnato soltanto con identità esatta artista/album e un solo anno non ambiguo; se le edizioni Exportify dello stesso album hanno anni diversi, il candidato viene rifiutato.
+- Quando gli export non contengono una data, il recupero prova Apple Music/iTunes e Deezer. Accetta solo risultati con artista e titolo album esatti; risultati discordanti o più edizioni con anni differenti restano ambigui e non vengono scritti. Le risposte positive, negative, ambigue e gli errori temporanei sono memorizzati in `CACHE_DIR/release_year_catalogue_v1.json`; il limite è 120 nuovi album per run e un cursore persistente dà precedenza alle cartelle di videogiochi/OST.
+- Le pubblicazioni videoludiche con anno verificato sono curate per titolo esatto e, quando disponibile, artista/catalogo: tra gli esempi inclusi ci sono le edizioni originali di *Ocarina of Time* (1998), *Majora's Mask* (2000), *Pikmin World* (2002), *Super Mario World* (1991), *Super Mario Odyssey* (2018), *Tears of the Kingdom* (2024), *Splatune* (2015), *Splatune 2* (2017), *Octotune* (2018), *Kirby and the Forgotten Land* (2024), *Furi* (2016), *DELTARUNE Chapter 5* (2026) e altre. Non si presume che l'anno di uscita del gioco sia anche l'anno dell'album: ad esempio Pikmin 3 e Super Mario Sunshine non ricevono un anno solo perché il gioco è uscito in un certo anno; un rip di gioco non viene automaticamente trattato come album ufficiale.
+- Le date `Album Release Date` Spotify e le date dei cataloghi Apple/Deezer rappresentano la pubblicazione dell'edizione individuata: aggiornano soltanto `DATE` e `RELEASEDATE`, senza inventare `ORIGINALDATE`. Le override curate di prime edizioni OST e MusicBrainz Official verificato possono aggiornare anche `ORIGINALDATE`. Le stime non autorevoli vengono ricontrollate dopo 30 giorni per dare a MusicBrainz l'opportunità di recuperare la prima pubblicazione.
+- Cache persistenti: `CACHE_DIR/exportify_release_dates_v1.json` (invalidata quando cambiano i CSV) e `CACHE_DIR/release_year_catalogue_v1.json` (risultati per artista/album). La prima scansione costruisce l'indice CSV; le successive non rileggono tutti i CSV se non sono cambiati.
+
+Fonti di riferimento per le OST curate (esempi): [Ocarina of Time, catalogo PCCG-00475](https://gmronline.vgmdb.net/info.php?CatNumber=PCCG-00475), [Majora's Mask, PICA-2006](https://gmronline.vgmdb.net/info.php?CatNumber=PICA-2006), [Pikmin World, TOCT-24808](https://gmronline.vgmdb.net/info.php?CatNumber=TOCT-24808), [Super Mario World, WPCL-233~4](https://gmronline.vgmdb.net/info.php?CatNumber=WPCL-233~4), [Super Metroid: Sound in Action](https://gmronline.vgmdb.net/info.php?CatNumber=SRCL-2920), [Furi Original Soundtrack](https://furi.bandcamp.com/album/furi-original-soundtrack), [Kirby Triple Deluxe Sound Selection](https://musicbrainz.org/release/795f2ce7-97a4-4cdc-afb9-7b4d33c411fc/details), [Splatoon Splatune](https://www.kadokawa.co.jp/topics/1375/), [Octotune](https://www.kadokawa.co.jp/topics/2236/), [Animal Crossing: New Horizons Original Soundtrack](https://www.cdjapan.co.jp/product/COCX-41441), [Tears of the Kingdom Original Soundtrack](https://columbia.jp/prod-info/COCX-42298-306/) e [DELTARUNE Chapter 5](https://www.materiacollective.com/music/deltarune-chapter-5-original-game-soundtrack). Le fonti documentano date di pubblicazione degli album, non soltanto l'uscita dei videogiochi.
+
+## v0.194 — proxy riprendibili, cache locale e matching cartella/filename
+
+- I proxy automatici riutilizzano `.spotify_proxy_manifest.json` e il checkpoint append-only `.spotify_proxy_build_checkpoint.jsonl` nella cartella `SPOTIFY_LOCAL_PROXY.output_dir`: dopo Ctrl+C, i proxy già completi vengono ripresi senza rifare ffprobe, parsing tag o ffmpeg se sorgente, dimensione, timestamp e codifica coincidono. La cache locale `CACHE_DIR/spotify_proxy_validation_v1.json` evita anche di rivalutare i rifiuti deterministici finché file e configurazione non cambiano.
+- I controlli proxy mostrano avanzamento ogni 250 tracce; ffmpeg usa un thread per contenere il carico CPU. Le ricerche album manuali usano alias e rimozione conservativa di anno/edizione per limitare il fallback alle cartelle compatibili, evitando scansioni complete quando la sola differenza è il suffisso anno.
+- L’indice conserva la prova album-level cartella+filename e permette il bypass del veto ARTIST soltanto quando artista richiesto, cartella, album e titolo esatto nel filename concordano. I tag audio non vengono modificati. Cache indice v20.
+
+## v0.193 — correzione falsi mancanti con crediti artista incoerenti
+
+- Il matching ora applica l'override dell'identità artista già provato a livello album: almeno due tracce, tutti i filename con suffisso corrispondente all'artista della cartella e tutti i crediti `ARTIST`/`ARTISTS` uguali tra loro ma discordanti dalla cartella. In questa situazione il tag incorporato viene trattato come corrotto **solo nell'indice di matching**: i file vengono cercati sotto l'artista confermato da cartella e filename, senza riscrivere i tag audio.
+- Il credito discordante viene rimosso anche dalla mappa di veto `_LIB_TRACK_ARTISTS`; questo era il passaggio mancante: l'indice trovava il file tramite nome/cartella, ma `_allowed()` lo rifiutava subito dopo per il tag `ARTIST` errato.
+- Collaborazioni, featuring, crediti diversi tra tracce e file singoli restano protetti e continuano a rispettare il credito incorporato. La cache dell'indice viene ricostruita (`CACHE_VERSION=19`).
+
+## v0.192 — rilascio canonico unico, FOR YOU prioritario e parser feat più robusto
+
+- `RELEASETYPE` è l'unico campo usato per il tipo release. Ogni brano viene normalizzato a un singolo valore, scelto con la priorità `collection > soundtrack > live > remix > mixtape > altri tipi validi > single > ep > album`. Tutte le varianti `MUSICBRAINZ_ALBUMTYPE` vengono eliminate, incluse chiavi duplicate o vuote; una scrittura viene considerata riuscita soltanto dopo la rilettura dei tag nativi.
+- `山下達郎 (Tatsuro Yamashita) — FOR YOU` è messo in testa alla coda artwork anche quando il batch circolare non lo seleziona e il titolo contiene l'anno (`FOR YOU (1982)`). Prova prima il file Front esatto collegato alla release MusicBrainz (immagine CAA 38457007105-1200), poi gli endpoint `front-1200`, `front-500` e `front`. I download reali usano il retry HTTPS diretto senza proxy. Se la rete è irraggiungibile l'album resta riprovabile, non viene registrato come assenza definitiva.
+- Il parser artisti riconosce `feat`, `feat.`, `Feat..` e sequenze di punti ripetuti, `featuring` e `ft` come token completi (non il prefisso di `featured`), con separatori attaccati, virgola/trattino e parentesi tonde o quadre. Un credito come `Artist (feat. Guest)` diventa `Artist` + `Guest`; i nomi protetti con virgole interne restano integri.
+- I frammenti di credito costituiti soltanto da delimitatori come `.`, `..`, `,`, `...`, `;` o `:` non vengono trasformati in artisti. I tag audio vengono ripuliti; dal database Navidrome vengono eliminate soltanto le entità di sola punteggiatura senza riferimenti da altre tabelle. Nomi simbolici reali come `!!!` restano preservati.
+
+## v0.190 — recupero contributor dai titoli featuring
+
+- La fase `featured_artist_title_sync` controlla ogni brano audio e riconosce `feat.`/`ft.` e `featuring` sia dentro sia fuori parentesi, oltre a `with` dentro parentesi. Le annotazioni finali comuni come `(Remix)` o `(Live)` vengono conservate anche quando seguono un credito featuring non parentetico.
+- Gli ospiti sono aggiunti ai tag track-level `ARTIST` e `ARTISTS`; `ALBUMARTIST` e `ALBUMARTISTS` non vengono modificati. I contributor già presenti vengono riconosciuti tramite identità normalizzata/bilingue e non duplicati. Le liste esplicite con `&`, `and`, `;`, separatori giapponesi o più nomi personali con virgola vengono separate; nomi canonici con virgola interna come `Tyler, The Creator` restano uniti.
+- Il passaggio è intenzionalmente in due scritture: prima `ARTIST`/`ARTISTS`, poi read-back dei tag, e soltanto dopo `TITLE` senza la parte featuring. Se l'artista base manca, la scrittura fallisce o l'ospite non compare nella rilettura, il titolo non viene toccato. Se la seconda scrittura fallisce, l'artista aggiunto rimane e il rilancio può completare la pulizia del titolo.
+- Le parentesi `(with ...)` sono più ambigue di `feat.`: vengono riconosciute soltanto in parentesi tonde e le frasi ordinarie come `(with the Lights Out)` sono scartate, a meno che il testo corrisponda a un artista catalogato o abbia una forma credibile da nome proprio. Se nello stesso titolo coesistono un `feat.` valido e un `(with ...)` ambiguo, l'intero file viene saltato senza modificare né tag né titolo; le parentesi quadre `[with ...]` restano intatte.
+- La fase è inclusa in `--all` dopo le riparazioni artista Lidarr e nella normale pipeline di manutenzione dei tag; `--sync-only` la salta. Per eseguirla da sola, anteprima con `python3 exportify_to_m3u.py --fix-feat-artists` e scrittura con `python3 exportify_to_m3u.py --fix-feat-artists --apply`. Si possono usare `--artist` e `--album` per restringere l'anteprima/intervento.
+
+## v0.189 — normalizzazione artisti generalizzata e audit regressioni
+
+- Le liste di tre o piu' contributor con nomi personali (es. `Wayne Strange, Tim Stoney, Eric Buchholz, Sam Ferrara`) vengono separate anche quando Navidrome conserva l'intero credito come una sola entita' artista. Il riconoscimento si basa sulla forma dei nomi e avviene prima del match con la riga aggregata. Restano protetti i nomi singoli con virgole reali (`Tyler, The Creator`, `Earth, Wind & Fire`, `Peter, Paul and Mary`); le forme ambigue a due elementi (`Surname, Givenname`) non vengono divise senza evidenza.
+- `Issei Noro`/`Noro Issei`, `野呂一生` e il gloss storico convergono su `野呂一生 (Issei Noro)`. `Tatsuro Yamashita`, `山下達郎` e il gloss minuscolo storico convergono su `山下達郎 (Tatsuro Yamashita)`. Il canonicalizer Lidarr ripete la normalizzazione anche dopo la scelta autorevole MusicBrainz, evitando che il repair successivo rimuova il gloss bilingue.
+- `M.O.O.N.`, `M_O_O_N` e le varianti con spazi confluiscono in `M.O.O.N`. La correzione agisce anche sul valore proveniente dal catalogo Lidarr/Release Group, non soltanto nelle fasi precedenti.
+- Corretto il `NameError` di Google Images (`provider` non inizializzato) e abilitato il retry diretto senza proxy per `google.com` dopo `Connection refused`. Il test simula un rifiuto di rete e verifica che la funzione ritorni un errore temporaneo gestito invece di interrompersi.
+- Il writer FLAC `GENRE` elimina tutte le chiavi semantiche equivalenti, incluse varianti malformate con spazi nel nome (`GENRE `), prima di scrivere e verificare il solo valore canonico.
+- I brani proxy scartati per titolo, artista o metadati insufficienti sono classificati come rifiuti previsti, non errori operativi. I problemi reali di probe, ffmpeg, filesystem e manifest restano errori di fase.
+
+## v0.188 — artwork con retry diretto, artisti bilingui e anni mancanti
+
+- Quando un provider artwork restituisce `Connection refused`, lo script prova una sola volta una connessione HTTPS diretta senza proxy. Se funziona, memorizza l'host e usa il percorso diretto anche per le richieste successive. L'eccezione è limitata agli host noti di MusicBrainz, Cover Art Archive, Apple, Deezer, TheAudioDB e Wikimedia; non aggira risposte HTTP 429 o 5xx. Se anche la connessione diretta è rifiutata, l'artwork resta rinviabile.
+- Riconosce i crediti con tre o più artisti separati da virgola quando i frammenti hanno forma plausibile di nomi. In particolare, `Tōru Minegishi, Asuka Ohta, Koji Kondo, Mahito Yokota` diventa quattro contributor. Restano protetti `Tyler, The Creator`, `Earth, Wind & Fire` e gli altri nomi canonici con virgole interne; una singola forma ambigua `Surname, Givenname` non viene forzata.
+- Ripulisce i nomi artista letti dal catalogo anche quando terminano con una virgola, ad esempio `Hirokazu Ando,`. Una grafia latina autonoma come `Jun Ishikawa` viene associata a `石川淳 (Jun Ishikawa)` solo quando il gloss punta a una sola identità kanji; gli omonimi rimangono separati.
+- La scrittura di `MUSICBRAINZ_ALBUMTYPE` verifica che dopo la normalizzazione sia presente esattamente un valore canonico, o nessun valore quando il campo viene cancellato.
+- La stima locale originale da `album.nfo` o dalla cartella resta un fallback dopo le fonti release; ora è affiancata dal recupero Spotify/Apple/Deezer e dalle OST curate, documentato nel changelog v0.195.
+- Ripristina `_spotify_proxy_items`, mancante in v0.187 e chiamata dal builder dei proxy album. I criteri manuali hanno precedenza e i doppioni fra `albums` e `auto_albums` vengono eliminati.
+
+## v0.187 — liste Oxford e deduplicazione contributor
+
+- Gestisce anche la virgola di Oxford: `Artist A, Artist B, and Artist C` diventa tre artisti, rimuovendo soltanto il connettivo grammaticale iniziale.
+- Rimuove contributor ripetuti mantenendo l'ordine originale. Questo evita che crediti duplicati nella sorgente vengano propagati più volte nei tag `ARTIST`/`ARTISTS`.
+- I nomi validi che iniziano con `And` vengono preservati se sono riconosciuti nel catalogo.
+
+## v0.186 — liste artista con virgole, tag Navidrome verificati e dedupe incrementale
+
+- La riparazione degli artisti riconosce le liste `Artista A, Artista B` e `Artista A, Artista B, Artista C`, oltre a liste miste con `feat.`, `&` e separatori giapponesi. Ricostruisce prima i nomi canonici con virgole interne: `Tyler, The Creator`, `Earth, Wind & Fire`, `Crosby, Stills, Nash & Young`, `Peter, Paul and Mary` e altre eccezioni note non vengono divise. Liste ambigue come `Surname, Givenname` restano indivise senza prove sufficienti.
+- `ARTIST`/`ALBUMARTIST` rimangono i nomi di visualizzazione; `ARTISTS`/`ALBUMARTISTS` vengono scritti come valori separati quando il credito è realmente multi-artista. È il formato multi-valore preferito da Navidrome.
+- `GENRE` e `MUSICBRAINZ_ALBUMTYPE` vengono scritti e riletti dai contenitori audio: FLAC, MP3, WAV, MP4/M4A e WMA. Navidrome mappa già `musicbrainz_albumtype` al campo standard `releasetype`; non serve una tag map personalizzata. `GENRE` è anch'esso un campo standard.
+- Le copertine hanno due destinazioni distinte: sidecar `cover.*` nella cartella album e immagine embedded con ruolo Front Cover nei file audio. Dopo la scansione, Navidrome riceve un reprocess mirato degli album/artisti con artwork assente.
+- Il dedupe waveform controlla la cache delle coppie prima di decodificare i file. Le coppie già confrontate non avviano di nuovo ffmpeg; fingerprint e risultati delle coppie sono persistenti, versionati e invalidati da size/mtime/ctime. Le decisioni di spostamento richiedono comunque correlazione finale a piena risoluzione. La prima run riscalda le nuove cache; quelle successive riutilizzano i risultati.
+
+## v0.185 — artwork release-level e ottimizzazione CPU (prima parte)
+
+- Il recupero artwork interroga anche le release ufficiali del release-group MusicBrainz esatto e prova i front Cover Art Archive a livello di singola release. Un CAA exact front può essere salvato per un album senza cover; la sostituzione di cover esistenti sane mantiene la verifica multi-fonte.
+- Dopo l'outage già rilevato da `date_heal`, la sincronizzazione `MUSICBRAINZ_ALBUMTYPE`/`GENRE` salta le nuove richieste MusicBrainz e prosegue con cache positive, cataloghi gratuiti e fallback.
+- La deduplica waveform usa correlazione FFT invece della scansione seriale di centinaia di offset. Il rate-warp viene prima provato a 1/4 della risoluzione e confermato a piena risoluzione. Fingerprint ffmpeg salvati in cache persistente (size/mtime/ctime invalidano) e LRU RAM limitata; i file audio non vengono modificati.
+
+## Ottimizzazione CPU dedupe waveform
+
+Da v0.186 il dedupe calcola l'identità delle coppie candidate e consulta prima `waveform_pair_results_v2.json`. Un esito già noto evita una nuova decodifica ffmpeg e una nuova FFT. Per una coppia nuova, il fingerprint PCM è memorizzato in `waveform_fingerprints_v3/` e riutilizzato finché percorso, dimensione, mtime e ctime restano invariati. Il confronto usa un filtro a bassa risoluzione e verifica a piena risoluzione solo i candidati plausibili; la cache è limitata e le decisioni sono conservative. La prima run dopo l'aggiornamento crea/riscalda queste cache e può ancora consumare CPU; le run successive dovrebbero evitare la ripetizione del lavoro già svolto. Il log riporta hit/miss, fingerprint generati e secondi spesi nella correlazione.
 
 ## 1. Avvio rapido
 
@@ -39,7 +538,7 @@ Esamina il log e il report dei mancanti. Quando il risultato è corretto, applic
 python3 exportify_to_m3u.py
 ```
 
-La pipeline normale include già `date_heal` e `album_type_sync`. Con `--all`, `date_heal` viene eseguito in modalità **esaustiva** con checkpoint e retry MusicBrainz; `album_type_sync` normalizza prima i tag esistenti e cerca un tipo per gli album che ne sono privi. Anche se `date_heal` si mette in pausa per outage MusicBrainz, `album_type_sync` prova i cataloghi gratuiti Deezer + TheAudioDB per i soli album senza tipo locale. Non avviano una scan intermedia; la scan finale di `--all` rende visibili tutti i tag aggiornati. Usa `--all` per la pipeline completa.
+La pipeline normale include già `date_heal` e `album_type_sync` + `genre_sync` (stessa fase metadata). Con `--all`, `date_heal` viene eseguito in modalità **esaustiva** con checkpoint e retry MusicBrainz; prima della ricerca della prima pubblicazione consulta anche le date di album negli export Spotify, cataloghi Apple/Deezer con identità esatta, Google Search corroborato e una lista di OST verificate; la sync album applica consenso per traccia ai tag `RELEASETYPE`, usa indizi espliciti soundtrack/OST, verifica via Google Search i Single/EP e le cartelle di videogiochi e completa i tipi/genere mancanti con cataloghi gratuiti e fallback locale `album` per il tipo release; per GENRE lascia il campo vuoto se non trova un'etichetta descrittiva affidabile. Dopo che `date_heal` ha già dichiarato un outage MusicBrainz, la sync album non attende un secondo timeout: usa cache positiva, cataloghi gratuiti e fallback. Non avviano una scan intermedia; la scan finale di `--all` rende visibili i tag standard aggiornati.
 
 ### Recupero esaustivo dei metadati MusicBrainz
 
@@ -49,11 +548,11 @@ Per eseguire soltanto le fasi metadata, senza la pipeline completa, usa:
 python3 exportify_to_m3u.py --metadata-exhaustive
 ```
 
-La stessa elaborazione è già inclusa in `--all`. `date_heal` cerca l'anno originale quando `ORIGINALDATE` manca. `album_type_sync` usa prima i tag `MUSICBRAINZ_ALBUMTYPE` esistenti; se nessuna traccia ha un tipo valido, cerca i tipi primary/secondary di un release-group MusicBrainz esatto. Quando MusicBrainz è offline o non trova il release-group, accetta un tipo soltanto se Deezer e TheAudioDB concordano su artista, titolo e valore. Nessun tipo viene dedotto dal numero di tracce o dal nome della cartella; i no-match, gli errori transitori e le ambiguità restano distinti e ritentabili/cacheati in modo separato. La modalità standalone avvia inoltre una scan Navidrome incrementale; in `--all` viene usata la scan finale della pipeline.
+La stessa elaborazione è già inclusa in `--all`. `date_heal` cerca l'anno originale quando `ORIGINALDATE` manca. Se tutti i campi data sono vuoti, prova anche a valorizzare l'anno release dell'edizione tramite Exportify, cataloghi pubblici e Google Search corroborato, senza confonderlo con l'anno originale. La sync album sceglie il tipo per maggioranza dei valori track-level, preferisce `RELEASETYPE` agli alias legacy `MUSICBRAINZ_ALBUMTYPE` e, in scrittura, mantiene soltanto `RELEASETYPE`; se manca una classificazione, cerca i tipi primary/secondary di un release-group MusicBrainz esatto, poi il consenso Deezer + TheAudioDB e infine Google Search con riscontro autorevole o indipendente. Se non c'è una fonte affidabile, indizi espliciti di titolo/cartella/genere vengono usati per `collection`, `soundtrack`, `live`, `remix`, `mixtape` o `ep`; `single` non viene dedotto dal solo nome. I tipi esistenti vengono scelti per maggioranza track-level e i Single/EP sospetti o le cartelle di videogiochi sono verificati da Google Search; in assenza di prove assegna `album`. `GENRE` viene recuperato prima dai tag delle altre tracce dello stesso album, poi da MusicBrainz/iTunes/Deezer/TheAudioDB o da un consenso locale tra album dello stesso artista; non scrive mai `Other`: se non trova un genere descrittivo, lascia il campo vuoto e rimuove i placeholder. I no-match, gli errori transitori e le ambiguità restano distinti e cacheati in modo separato. La modalità standalone avvia inoltre una scan Navidrome incrementale; in `--all` viene usata la scan finale della pipeline.
 
 Non si applicano i budget offline di 100/200 album: in caso di `429`, `503`, timeout, DNS o connessione TCP non disponibile, il client attende il `Retry-After` quando presente e usa backoff progressivo (15, 30, 60, 120, 240, poi 300 secondi). Le richieste restano seriali e rispettano il limiter condiviso di almeno 1,2 secondi tra richieste, più prudente del limite ufficiale di una chiamata al secondo.
 
-Durante l'attesa `date_heal` mostra l'album in corso e un aggiornamento ogni 60 secondi. Dopo 15 minuti consecutivi senza una risposta valida, salva cache e cursore. Con `--metadata-exhaustive` standalone termina con codice `75` quando le date vanno in pausa; con `--all` mette in pausa soltanto `date_heal` e continua le altre fasi. `album_type_sync` prosegue comunque: normalizza i tag locali e usa Deezer + TheAudioDB come fallback gratuito per gli album ancora senza tipo. `Ctrl-C` salva immediatamente il checkpoint; i salvataggi periodici avvengono ogni 10 album. In `--dry-run` non vengono scritti cache e cursori: se il processo si interrompe, l'album in corso può essere ripetuto. Per aumentare la finestra, usa `--metadata-max-outage-minutes 30`; per non mettere mai in pausa, usa `--metadata-max-outage-minutes 0`.
+Durante l'attesa `date_heal` mostra l'album in corso e un aggiornamento ogni 60 secondi. Dopo 15 minuti consecutivi senza una risposta valida, salva cache e cursore. Con `--metadata-exhaustive` standalone termina con codice `75` quando le date vanno in pausa; con `--all` mette in pausa soltanto `date_heal` e continua le altre fasi. `album_type_sync` + `genre_sync` proseguono comunque: completano i tag mancanti usando dati locali, cataloghi gratuiti e fallback `album` per il solo tipo release; i placeholder GENRE vengono rimossi senza inventare un genere. `Ctrl-C` salva immediatamente il checkpoint; i salvataggi periodici avvengono ogni 10 album. In `--dry-run` non vengono scritti cache e cursori: se il processo si interrompe, l'album in corso può essere ripetuto. Per aumentare la finestra, usa `--metadata-max-outage-minutes 30`; per non mettere mai in pausa, usa `--metadata-max-outage-minutes 0`.
 
 #### Fallback MusicBrainz
 
@@ -79,6 +578,17 @@ Per vedere soltanto le modifiche previste, aggiungi `--dry-run`. Questa variante
 
 ### Matching più preciso e report `mancanti.txt`
 
+Da v0.203 i titoli che non hanno una traduzione testuale comune possono essere recuperati senza
+modificare `TITLE`/`ARTIST` nei file: prima viene usato un eventuale alias persistente, poi un ISRC
+univoco se l'export e i tag locali lo contengono, infine posizione e durata. Se due o piu' file
+locali restano candidati e `Track Preview URL` e' presente, un confronto waveform temporaneo
+puo' individuare l'estratto corretto; Spotify oggi fornisce spesso questo campo vuoto, quindi e'
+solo un ulteriore segnale opzionale. Per un album il cui
+nome Spotify e quello della cartella locale sono entrambi diversi, servono almeno tre tracce con
+un fingerprint di durata coerente e una sola cartella candidata nettamente migliore. Se Spotify
+esporta soltanto due brani di quell'album, o le durate sono ambigue, usa `TRACK_ALIASES` manuale
+oppure `NAME_TRANSLATIONS` / `NAME_FIXES`: non viene indovinato un match da una sola somiglianza.
+
 Da v0.159 l'indice della libreria usa sia i nomi di file/cartelle sia i tag audio `TITLE`, `ARTIST`/`ARTISTS` e `ALBUM`. Questo recupera brani già presenti ma salvati con filename non standard o numerici. La cache viene invalidata anche quando cambiano size, mtime o ctime dei file/tag; non serve cancellarla manualmente.
 
 Un `ARTIST` esplicito nei tag è anche un vincolo d'identità rigido: il fatto che un file sia finito nella cartella `Kendrick Lamar` o `Freddie Gibbs` non basta per attribuirlo a quell'artista. Da v0.167, se il credito `ARTIST`/`ARTISTS` è presente ma non può essere normalizzato, il file non eredita silenziosamente l'artista della cartella; inoltre il fallback fuzzy sull'artista non può superare un credito esplicito discordante. Così un file di Bowling for Soup non può soddisfare la traccia `1985` di Freddie Gibbs, né `Beyond These Walls` di Miracle of Sound può soddisfare `These Walls` di Kendrick Lamar. Il matching per contenimento è limitato a suffissi di versione riconosciuti (`Live`, `Remaster`, `Extended` e simili); parole aggiuntive che cambiano il titolo non sono più considerate equivalenti.
@@ -88,6 +598,17 @@ Da v0.160 il matching dei titoli conserva **tutte** le forme bilingui: scrittura
 Da v0.161 la stessa espansione bilingue viene applicata **anche agli artisti e agli album, sia nella query Spotify sia nell'indice locale**. Il matcher considera scrittura giapponese, nome inglese/latino da `NAME_TRANSLATIONS` o traduzione automatica, lettura fonetica e alias inversi. Per le identità artista a due parole gestisce anche ordine giapponese/occidentale e varianti comuni delle vocali lunghe: per esempio `福居良`, `Fukui Ryou` e `Ryo Fukui` possono indicare la stessa identità.
 
 Da v0.162 l'espansione artista usa inoltre le grafie bilingui già confermate nel catalogo artisti Navidrome come fonte d'identità stabile. Così un tag temporaneamente tradotto male come `福居良 (Fu Juliang)` viene comunque collegato alla grafia catalogata `福居良 (Fukui Ryou)` e alla query Spotify `Ryo Fukui`, senza dipendere da una nuova richiesta di traduzione. La stessa mappa è usata per cartelle, tag incorporati e query; quando il catalogo cambia, la firma invalida la cache.
+
+Da v0.184 la riparazione dei crediti multi-artista riconosce i separatori Unicode/full-width giapponesi: `、`, `＆`, `；`, le collaborazioni `&`, `and`, `feat.`, `with`, `x`/`×` e `+`. Da v0.186 riconosce anche liste separate da virgola, ad esempio `Artist A, Artist B` e `Artist A, Artist B, Artist C`, ma soltanto quando le identità dei componenti sono confermate dal catalogo o dal contesto della cartella. Prima ricostruisce i nomi canonici con virgole interne: `Tyler, The Creator`, `Earth, Wind & Fire`, `Crosby, Stills, Nash & Young`, `Peter, Paul and Mary` e altre eccezioni note non vengono divise. Un'entità concatenata già presente nel DB Navidrome non impedisce più la divisione quando i contributor sono riconosciuti singolarmente. Il punto mediano giapponese `・` viene diviso soltanto quando entrambi i lati sono presenti nel catalogo, perché può essere parte di un nome. `Joey Valence & Brae` resta un artista singolo. Virgole e delimitatori finali vengono ripuliti senza creare campi `ARTISTS`/`ALBUMARTISTS` artificiali. Un cognome/nome ambiguo come `Surname, Givenname` resta indiviso quando mancano prove sufficienti.
+
+Per applicare soltanto questa correzione, usa la nuova utility dedicata:
+
+```bash
+python3 exportify_to_m3u.py --split-known-artist-tags
+python3 exportify_to_m3u.py --split-known-artist-tags --apply
+```
+
+La prima esecuzione è una preview; la seconda modifica soltanto `ARTIST`, `ARTISTS`, `ALBUMARTIST` e `ALBUMARTISTS`, poi avvia una scan FULL di Navidrome se sono state effettivamente apportate modifiche. `--no-scan` salta la scan. La riparazione più ampia `--repair-album-groups` continua a includere questa fase insieme alle altre riparazioni album. In entrambi i casi vengono mantenuti separati i crediti delle singole tracce (`ARTIST`/`ARTISTS`) da quelli album-level (`ALBUMARTIST`/`ALBUMARTISTS`).
 
 Per gli album, il confronto usa le stesse chiavi bilingui/fonetiche del matching titoli. I titoli in solo katakana hanno una romanizzazione locale di riserva, anche senza rete o `pykakasi`: per esempio `シーナリィ` produce `shiinarii` e può essere confrontato foneticamente con `SCENERY (1976)` dopo aver ignorato l'anno. Per i kanji che non hanno una lettura fonetica univoca serve invece una traduzione configurata, una cache/provider o un gloss già presente nei tag; lo script non inventa traduzioni semantiche. Il punteggio album resta secondario: per trovare il brano servono comunque artista e titolo compatibili.
 
@@ -132,9 +653,36 @@ python3 exportify_to_m3u.py --explain 'ARTISTA|||ALBUM|||TITOLO'
 
 La diagnostica mostra anche i candidati esclusi perché il tag `ARTIST` del file non coincide con l'artista richiesto.
 
-### Tag `MUSICBRAINZ_ALBUMTYPE`
+### Titoli con numero e artista incorporati
 
-Da v0.181 `album_type_sync` mantiene come prima priorità i valori già presenti nei tag delle tracce: sceglie il più alto secondo `collection` (Compilation) > `soundtrack` > `live` > `remix` > `mixtape` > altri tipi validi > `single` > `ep` > `album`, poi propaga un solo valore canonico a tutto l'album. Ad esempio, se le tracce dello stesso album contengono `album`, `live` e `soundtrack`, tutte vengono normalizzate a `soundtrack`. Se nessuna traccia ha un tipo valido, cerca primary/secondary type da un release-group MusicBrainz verificato. Quando MusicBrainz non è disponibile o non trova un match esatto, usa Deezer e TheAudioDB senza credenziali e scrive un tipo soltanto quando entrambi concordano sullo stesso album e sullo stesso valore. Questi cataloghi di fallback forniscono soprattutto `album`, `single`, `ep` e `collection`; non si inventano categorie secondarie che non sono presenti nella fonte. I risultati positivi e i no-match completi vengono cacheati; un errore temporaneo non viene mai memorizzato come no-match. I valori corrotti come `a` o `e` vengono rimossi; se nessuna fonte conferma il tipo, il campo resta vuoto e il report mostra `pending`, `deferred` o `ambiguous`. Da v0.168 i tag OGG/OGA/OPUS vengono aggiornati direttamente via Mutagen, senza ricodificare l'audio. La sostituzione è gestita per FLAC, MP3, M4A/MP4, OGG e OPUS e controlla anche frame/atom/commenti grezzi per intercettare alias plurali o duplicati non visibili a ffprobe.
+Alcuni file hanno un tag `TITLE` nel formato `01 - Song Title - Song Artist`. La fase `--repair-track-titles` aggiorna realmente entrambi i campi: sposta il numero in `TRACKNUMBER`, mantiene soltanto `Song Title` in `TITLE` e rilegge i due tag dal file scritto prima di confermare la modifica e riempie `ARTIST` soltanto se è vuoto/generico. Prima di intervenire verifica che l'artista finale coincida con `ARTIST`, `ALBUMARTIST` o la cartella artista: non divide un titolo normale che contiene trattini e non sovrascrive i featuring già presenti. L'anteprima è il comportamento predefinito; per scrivere usa:
+
+```bash
+python3 exportify_to_m3u.py --repair-track-titles
+python3 exportify_to_m3u.py --repair-track-titles --apply
+```
+
+La fase è inclusa anche in `--all`, prima della creazione dell'indice playlist, così i titoli ripuliti sono già disponibili al matching. Eseguita da sola con `--repair-track-titles`, è una modalità solo-manutenzione e non avvia implicitamente la sincronizzazione delle playlist.
+
+### Statistiche finali
+
+Al termine di ogni esecuzione, subito sotto il riepilogo dei tempi, lo script stampa i generi descrittivi presenti e i conteggi di artisti, album, playlist M3U e brani unici. Aggiunge anche il numero di file audio indicizzati. I valori `Other`, `Miscellaneous` e gli altri placeholder non entrano nella lista dei generi.
+
+### Tag canonico `RELEASETYPE`
+
+Da v0.192 lo script scrive **solo `RELEASETYPE`**, con un unico valore testuale per album e per traccia. Legge anche gli eventuali valori storici di `MUSICBRAINZ_ALBUMTYPE` (incluse le grafie senza underscore e le varianti native dei formati audio) esclusivamente come sorgente di migrazione; dopo aver scelto il valore, elimina completamente tutti i campi legacy, anche se vuoti o duplicati. Non devono coesistere `RELEASETYPE` e `MUSICBRAINZ_ALBUMTYPE`: la presenza di entrambi può generare valori discordanti nell'indicizzazione.
+
+La priorità applicata è `collection` (Compilation) > `soundtrack` > `live` > `remix` > `mixtape` > altri tipi validi > `single` > `ep` > `album`. Per esempio, se le tracce dello stesso album contengono `album`, `live` e `soundtrack`, tutte vengono normalizzate a un solo `RELEASETYPE=soundtrack`. Se nessuna traccia ha un tipo valido, vengono consultati MusicBrainz e i cataloghi gratuiti; in assenza di una fonte affidabile si usano indizi espliciti del titolo/cartella o il valore neutro `album`.
+
+La scrittura nativa e la rilettura di verifica sono supportate per FLAC, MP3, AAC/ADTS (ID3v2), WAV, MP4/M4A, WMA, OGG/OGA, OPUS e AIFF. Se la UI Navidrome non mostra il valore, esegui una scansione dopo la scrittura e controlla i tag grezzi nel file: la verifica deve mostrare un solo `RELEASETYPE` e nessun `MUSICBRAINZ_ALBUMTYPE` o alias equivalente.
+
+### Tag `GENRE`
+
+Da v0.183 la stessa fase completa anche `GENRE` per ogni traccia che ne è priva. Prima usa i generi validi già presenti sulle altre tracce dello stesso album e copia il genere dominante solo sui file vuoti; non sovrascrive i generi specifici delle singole tracce. Se l'album è completamente privo di generi, prova nell'ordine MusicBrainz, Apple/iTunes, Deezer e TheAudioDB. Se i cataloghi non rispondono o non forniscono una corrispondenza affidabile, può usare un genere dominante presente su almeno due altri album dello stesso artista, ma soltanto con consenso almeno del 70%. Da v0.202 i placeholder `Other`, `Misc`, `Miscellaneous`, `Unknown`, `Various`, `General`, `Unspecified`, `Uncategorized`, `Unclassified` e sinonimi vengono eliminati. La pulizia vale anche se il valore generico accompagna un genere valido: `Other; Rock` diventa `Rock`. I generi specifici di traccia vengono conservati; se non esiste una fonte descrittiva affidabile, il tag viene cancellato invece di scrivere `Other`. La cache ffprobe v8 include `GENRE`.
+
+Da v0.207 ogni valore già presente viene anche normalizzato in un vocabolario canonico inglese: grafie e maiuscole ridondanti vengono unificate, i nomi tradotti riconosciuti vengono resi in inglese e le combinazioni che sono elenchi di generi vengono divise in tag separati. Esempi: `Alternative & Indie` → `Alternative; Indie`, `Drum And Bass` → `Drum & Bass`, `Jazz & Nu-Jazz` → `Jazz; Nu-Jazz`, `Films/Games` → `Film Soundtrack; Videogame Soundtrack`. Ogni parola inizia con una maiuscola; acronimi come `EDM`, `IDM`, `EBM`, `R&B` e `UK` mantengono la forma standard. La fase `genre_sync` in `--all` riscrive anche i tag già valorizzati. Per correggere solo i GENRE esistenti senza chiamare cataloghi o modificare altri tag, usa `--normalize-genres` (anteprima) e `--normalize-genres --apply` per scrivere.
+
+I cataloghi di fallback non richiedono credenziali Spotify né API a pagamento. I risultati positivi e i no-match completi vengono cacheati; un errore temporaneo non viene mai memorizzato come no-match. I valori corrotti come `a` o `e` vengono rimossi. Da v0.168 i tag OGG/OGA/OPUS vengono aggiornati direttamente via Mutagen, senza ricodificare l'audio. La scrittura è gestita per FLAC, MP3, M4A/MP4, OGG e OPUS e controlla anche frame/atom/commenti grezzi per intercettare alias plurali o duplicati non visibili a ffprobe.
 
 ## 2. Cosa fa la pipeline
 
@@ -157,6 +705,8 @@ Senza opzioni viene eseguita la normale pipeline playlist e manutenzione tag pre
 | Aggiornamento completo in anteprima | `python3 exportify_to_m3u.py --all --dry-run` | Mostra le modifiche previste senza applicare le scritture operative. |
 | Aggiornamento completo | `python3 exportify_to_m3u.py --all --apply` | Applica le fasi selezionate, metadata MusicBrainz esaustivi inclusi, e la sync Lidarr. |
 | Solo playlist quotidiane | `python3 exportify_to_m3u.py --sync-only` | Scarica gli export disponibili e aggiorna le M3U senza manutenzione massiva. |
+| Solo artwork, anteprima | `python3 exportify_to_m3u.py --artwork-only --dry-run` | Mostra gli alias Navidrome e le copertine da incorporare/scaricare senza scrivere. |
+| Solo artwork, applicazione | `python3 exportify_to_m3u.py --artwork-only --apply` | Normalizza sidecar, incorpora le Front Cover mancanti e aggiorna Navidrome. |
 | Solo conversione playlist | `python3 exportify_to_m3u.py --playlists` | Forza la fase playlist quando si combinano altre fasi. |
 | Solo Lidarr, anteprima | `python3 exportify_to_m3u.py --lidarr-sync` | Risolve album mancanti e saved albums, senza scrivere su Lidarr. |
 | Applicare la sync Lidarr | `python3 exportify_to_m3u.py --lidarr-sync --apply` | Aggiunge/monitora gli album risolti e salva il report degli irrisolti. |
@@ -245,20 +795,41 @@ Gli album irrisolti da Lidarr e quelli deduplicati su uno stesso MBID vengono sa
 
 ## 6. Artwork: recupero e confronto delle copertine
 
+### Perché una copertina può apparire in Jellyfin ma non in Kid3/Navidrome
+
+Jellyfin può visualizzare immagini esterne della cartella o immagini conservate nella propria cache/metadata; Kid3 mostra invece le immagini effettivamente incorporate nel file audio. Navidrome usa una propria catena: per gli album cerca per default `cover.*`, `folder.*`, `front.*`, poi le immagini embedded e infine i servizi esterni. Perciò un `poster.jpg` o un'immagine presente soltanto nel metadata store di Jellyfin può apparire in Jellyfin senza essere visibile a Kid3 o Navidrome. Riferimenti: [Navidrome artwork resolution](https://navidrome.org/docs/usage/artwork/) e [Jellyfin metadata images](https://jellyfin.org/docs/general/server/media/_metadata-images/).
+
+**Da v0.182** lo script normalizza le immagini album locali con nomi non standard (per esempio `poster.jpg` o `artwork.jpg`) creando in modo atomico una copia `cover.<estensione>` nella cartella album; non cancella la sorgente. Non usa `artist.jpg`, `fanart`, retrocopertine, booklet o immagini disco come cover dell'album. Se l'immagine esiste soltanto nella cache interna di Jellyfin e non è presente né nella cartella musicale né nei file audio, lo script non può leggerla dalla sola libreria: in quel caso serve recuperarla da una fonte accessibile o esportarla nella cartella dell'album.
+
+L'embedding in Kid3 è distinto dalla cover della cartella. Da v0.182 viene considerata valida soltanto una **Front Cover** (picture type 3); se manca, viene aggiunta mantenendo gli altri picture block. In v0.182 il controllo di verifica applicava però anche alla nuova immagine la soglia 32 KiB usata per decidere se una cover preesistente fosse sana: alcune immagini valide venivano scritte e poi segnalate come errori. Da v0.183 la verifica confronta l'hash dell'immagine esatta appena salvata e non la sua dimensione minima. Le copertine più piccole vengono quindi riconosciute correttamente dopo il salvataggio. L'estrazione non ricade su ffmpeg quando Mutagen ha identificato soltanto immagini non-front, evitando di promuovere per errore una retrocopertina. Vale per FLAC/OggFLAC, MP3/WAV, MP4 e Ogg/Opus dove supportati da Mutagen.
+
+La selezione delle tracce avviene per gruppo album: un insieme di file con lo stesso tag `ALBUM` può essere accettato anche se il nome cartella contiene anno, codice catalogo o un titolo alternativo, e un `ALBUMARTIST` differente dal nome della cartella non lo esclude da solo. Se nella stessa directory compaiono più valori `ALBUM`, viene conservato soltanto il gruppo che corrisponde in modo univoco al titolo della cartella; i casi ambigui restano esclusi per evitare di scrivere la copertina sull'album sbagliato.
+
+Per verificare/riparare soltanto le copertine, senza l'intera pipeline playlist, dedupe o Lidarr:
+
+```bash
+python3 exportify_to_m3u.py --artwork-only --dry-run
+python3 exportify_to_m3u.py --artwork-only --apply
+```
+
+Senza `--apply`, `--artwork-only` è una preview: non cambia file audio o immagini della libreria (può comunque aggiornare la cache tecnica di probe). Con `--apply` crea gli alias `cover.*`, incorpora la Front Cover mancante e poi esegue uno scan Navidrome e rimette in coda gli album ancora assenti. La modalità standalone non esegue il recupero dei ritratti `artist.jpg`, così resta focalizzata sulle copertine album.
+
 La fase artwork distingue due compiti:
 
 1. Recuperare una copertina quando manca oppure quando quella locale è più piccola della soglia (32 KiB predefiniti). Prima controlla le immagini già incorporate nelle tracce; se non trova una cover valida consulta i cataloghi online.
-2. Verificare le copertine locali già sane. La verifica confronta l'immagine locale con il front approvato della release esatta nel Cover Art Archive e con immagini da cataloghi indipendenti. Una sostituzione di una cover locale già sana richiede una release MusicBrainz esatta e accordo visivo tra almeno due fonti artwork indipendenti; un risultato ambiguo viene segnalato per revisione, non sovrascritto. Per una cover mancante, Apple/iTunes, Deezer, TheAudioDB e Wikimedia Commons possono proporre immagini: viene accettata una cover soltanto se almeno due cataloghi restituiscono immagini con hash percettivo entro la soglia configurata. I risultati Google Images restano suggerimenti di revisione, non una seconda fonte catalogo.
+2. Verificare le copertine locali già sane. La verifica confronta l'immagine locale con il front approvato della release esatta nel Cover Art Archive e con immagini da cataloghi indipendenti. Una sostituzione di una cover locale già sana richiede una release MusicBrainz esatta e accordo visivo tra almeno due fonti artwork indipendenti; un risultato ambiguo viene segnalato per revisione, non sovrascritto. Per una cover mancante, Apple/iTunes, Deezer, TheAudioDB e Wikimedia Commons possono proporre immagini: viene accettata una cover di catalogo soltanto se almeno due cataloghi restituiscono immagini con hash percettivo entro la soglia configurata. Eccezione stretta da v0.209: le release locali a una sola traccia possono usare una sola immagine retail se artista e titolo coincidono con score almeno 0,995, l'URL proviene dal dominio HTTPS del provider e l'immagine supera i controlli di dimensione/proporzione; i cataloghi possono aggiungere al titolo il suffisso `- Single` o `- EP`, che viene ignorato solo per il confronto. Se i cataloghi non trovano una cover concorde, Google Images è l'ultimo fallback di download per l'album senza artwork; non è considerato un secondo catalogo indipendente e non può sostituire una cover locale già sana.
 
 **La verifica delle copertine sane non è limitata a 50 album:** `MISSING_ARTWORK_MAX_VERIFICATIONS_PER_RUN=0` (predefinito) significa tutti gli album candidati nella run. Le verifiche già valide nella cache vengono saltate finché il fingerprint della cover e la finestra di cache non scadono. Un valore positivo imposta un tetto per run. Questo limite è distinto da `MISSING_ARTWORK_MAX_PER_RUN`, che limita soltanto le ricerche/download di nuove copertine (250 predefinito; `0` = senza limite).
 
-La fase può essere disattivata con `MISSING_ARTWORK_ENABLED=false` oppure saltata per una singola run con `--no-artwork-download`. La preview è inclusa in `--all --dry-run`. Da v0.179 la verifica d'identità usa `ALBUMARTIST`/`ALBUMARTISTS`, perché la copertina identifica la release e non il singolo contributore: un `ARTIST` diverso (compositore, featuring, remixer) non esclude più la traccia. Se `ALBUMARTIST` manca, un `ARTIST` discordante non è un veto quando `ALBUM` corrisponde alla cartella. Un `ALBUM` realmente incompatibile continua a essere escluso. Sono riconosciute le sottocartelle `CD 01`, `Disc 2`, `Digital Media 01`, `Cassette 01` e `12 Vinyl 02`, così vengono raggruppate sotto la cartella album invece di essere scambiate per il titolo della release. I suffissi OST/soundtrack, anno e codici di catalogo vengono ignorati solo quando sono decorazioni esplicite del nome cartella. Le cover folder già sane vengono anche controllate per l'embedding: vengono aggiunte solo alle tracce ammesse dal controllo d'identità che non hanno già una cover embedded sopra soglia.
+La fase può essere disattivata con `MISSING_ARTWORK_ENABLED=false` oppure saltata per una singola run con `--no-artwork-download`. La preview è inclusa in `--all --dry-run` e nella nuova modalità autonoma `--artwork-only --dry-run`. Sono riconosciute le sottocartelle `CD 01`, `Disc 2`, `Digital Media 01`, `Cassette 01` e `12 Vinyl 02`, così vengono raggruppate sotto la cartella album invece di essere scambiate per il titolo della release. I suffissi OST/soundtrack, anno e codici di catalogo vengono ignorati solo quando sono decorazioni esplicite del nome cartella. Da v0.182 l'identità viene valutata sull'intero gruppo `ALBUM`, non con un veto rigido per ogni traccia: questo evita di perdere album in cui il titolo del tag e quello della cartella differiscono, mantenendo esclusi i gruppi realmente ambigui.
 
-Da v0.180, la coda artwork mette davanti gli album senza copertina con `MUSICBRAINZ_ALBUMTYPE` assente, non valido o incoerente/non canonico tra tracce; anche la priorità del passaggio album type ignora eventuali `artist.jpg` nella cartella album; la fase album type ordina a sua volta prima gli album con tipo mancante/incoerente e, a parità, quelli senza cover. La cache artwork v11 riprova una volta i vecchi risultati negativi dopo questa correzione di identità; le nuove ricerche negative vengono ritentate dopo 7 giorni per default.
+Da v0.180, la coda artwork mette davanti gli album senza copertina con `RELEASETYPE` assente, non valido o incoerente/non canonico tra tracce; anche la priorità del passaggio album type ignora eventuali `artist.jpg` nella cartella album; la fase album type ordina a sua volta prima gli album con tipo mancante/incoerente e, a parità, quelli senza cover. La cache artwork v13 riprova una volta i vecchi risultati negativi dopo le correzioni di identità e il fallback per le release singole; le nuove ricerche negative vengono ritentate dopo 7 giorni per default.
 
-Le fonti online hanno circuit breaker indipendenti per MusicBrainz, Cover Art Archive, Apple/iTunes, Deezer, TheAudioDB, Wikimedia Commons e Google Images. Un `503` o una connessione rifiutata non interrompe gli altri cataloghi; gli errori temporanei non vengono inseriti nella cache `not_found`. Corretto in v0.181 il filtro del downloader che rifiutava le immagini dei due cataloghi aggiuntivi: ora sono accettati HTTPS soltanto da domini Apple, Deezer, TheAudioDB e Wikimedia previsti, anche dopo i redirect. TheAudioDB usa il key pubblico di test e viene interrogato al massimo una volta ogni 2,1 secondi; Wikimedia Commons viene interrogata a intervalli di almeno 1,1 secondi per ridurre i 429. Se i cataloghi non sono sufficienti a formare una coppia visivamente concorde, l'album resta senza cover automatica e viene riprovato secondo la cache/cursore.
+Da v0.183 le ricerche album provano prima i nomi artista inglesi/romanizzati da `NAME_TRANSLATIONS` e dagli alias già noti, poi la grafia originale; MusicBrainz valida la corrispondenza contro tutte le forme complete, così non scarta un risultato giapponese solo perché la query era romanizzata. Un album rinviato per `503`, `429`, timeout o cooldown resta riprovabile e non viene memorizzato come assente. Per esempio, `山下達郎 (Tatsuro Yamashita) — FOR YOU` viene cercato come `Tatsuro Yamashita`, `山下達郎` e come grafia combinata.
 
-Quando i cataloghi non trovano una cover valida, `MISSING_ARTWORK_GOOGLE_IMAGES=true` (predefinito) cerca su Google Images con `album_name album cover` e, come seconda query, `artist album_name album cover`. Google è un fallback, non la fonte principale: vengono rifiutati thumbnail, URL non HTTPS/pubblici, immagini non valide, file troppo piccoli e copertine con proporzioni non plausibili. La ricerca parte solo per album con cover mancante o sotto soglia.
+Le fonti online hanno circuit breaker indipendenti per MusicBrainz, Cover Art Archive, Apple/iTunes, Deezer, TheAudioDB, Wikimedia Commons, Google Images e Google Search (metadati). Un `503` o una connessione rifiutata non interrompe gli altri cataloghi; gli errori temporanei non vengono inseriti nella cache `not_found`. Corretto in v0.181 il filtro del downloader che rifiutava le immagini dei due cataloghi aggiuntivi: ora sono accettati HTTPS soltanto da domini Apple, Deezer, TheAudioDB e Wikimedia previsti, anche dopo i redirect. TheAudioDB usa il key pubblico di test e viene interrogato al massimo una volta ogni 2,1 secondi; Wikimedia Commons viene interrogata a intervalli di almeno 1,1 secondi per ridurre i 429. Se i cataloghi non sono sufficienti a formare una coppia visivamente concorde, l'album resta senza cover automatica e viene riprovato secondo la cache/cursore.
+
+Quando i cataloghi non trovano una cover valida, `MISSING_ARTWORK_GOOGLE_IMAGES=true` (predefinito) cerca su Google Images iniziando da query con artista e titolo esatti, anche nelle varianti inglesi/romanizzate; le query senza contesto artista sono soltanto un ultimo tentativo. Google è un fallback, non la fonte principale: vengono rifiutati thumbnail, URL non HTTPS/pubblici, immagini non valide, file troppo piccoli e copertine con proporzioni non plausibili. La ricerca parte solo per album con cover mancante o sotto soglia. `山下達郎 (Tatsuro Yamashita) — FOR YOU` prova prima il front dell'edizione LP 1982 indicizzato da Google, poi la release CAA del CD 1997: quella voce CAA è un'edizione diversa e non deve bloccare il recupero della copertina originale.
 
 La stessa fase cerca le immagini artista mancanti. `MISSING_ARTWORK_ARTIST_ENABLED=true` abilita il recupero ; `MISSING_ARTWORK_MAX_ARTIST_PER_RUN=250` limita il numero di artisti per esecuzione (`0` = tutti; il cursore si aggiorna solo sugli elementi completati); `MISSING_ARTWORK_RETRY_DAYS=7` controlla la cache dei nomi senza risultati e dei cataloghi incompleti. Per le cartelle bilingui viene provato prima il nome inglese tra parentesi, `NAME_TRANSLATIONS` o la traduzione automatica; il nome originale è l’unico fallback successivo. Ogni identità viene cercata su Deezer e poi su Google Images prima di passare alla successiva. Le immagini album devono essere almeno `MISSING_ARTWORK_MIN_GOOGLE_ALBUM_DIMENSION=400` px sul lato corto; per gli artisti la soglia è `MISSING_ARTWORK_MIN_GOOGLE_ARTIST_DIMENSION=300`. L'immagine artista viene salvata come `artist.jpg`, `artist.png` o `artist.webp` nella cartella artista: Navidrome riconosce il prefisso `artist.*` nella priorità artwork locale predefinita (`ArtistArtPriority=artist.*, album/artist.*, external`). Dopo lo scan, lo script rimette automaticamente in coda con la CLI Navidrome gli artisti e gli album ancora senza artwork, così il server rilegge i nuovi file locali.
 
@@ -288,13 +859,22 @@ I nomi CJK, Hangul e cirillici possono essere conservati in forma bilingue. Per 
 
 ### Date originali e tipo album
 
-La pipeline esegue automaticamente `date_heal` e `album_type_sync` su tutti gli album logici della libreria. `date_heal` cerca la prima pubblicazione Official in MusicBrainz quando manca `ORIGINALDATE` su almeno una traccia; usa i gruppi album e tratta CD1/CD2 come un'unica pubblicazione. Quando trova una data verificata, aggiorna i campi data gestiti dallo script su tutte le tracce. Non usa l'anno della cartella o una data di ristampa come prova della prima pubblicazione. Anche `album_type_sync` può interrogare MusicBrainz, ma soltanto per gli album privi di qualsiasi tipo valido nei tag locali.
+La pipeline esegue automaticamente `date_heal` e `album_type_sync` + `genre_sync` su tutti gli album logici della libreria. `date_heal` gestisce due concetti distinti: l'anno della pubblicazione dell'edizione (`DATE`/`RELEASEDATE`) e la prima pubblicazione originale (`ORIGINALDATE`). Se tutti i tag data sono vuoti, consulta nell'ordine le override curate per OST con edizione identificata, `Album Release Date` dai CSV Exportify, Apple/iTunes + Deezer con match esatto artista/album, poi Google Search con fonti autorevoli o due domini indipendenti e infine usa `album.nfo`/anno cartella come fallback se i cataloghi non trovano un risultato sicuro. I risultati Apple/Deezer discordanti o le edizioni Spotify con anni diversi vengono rifiutati. Le date di edizione non vengono copiate in `ORIGINALDATE`; per quel campo serve una prima release Official MusicBrainz o un'override OST verificata. Le OST videoludiche vengono elaborate prima; al massimo 120 nuove coppie artista/album vengono interrogate dai cataloghi Apple/Deezer e al massimo 60 da Google Search per run. La cache `CACHE_DIR/google_search_album_metadata_v1.json` condivide i risultati anno/tipo (120 giorni per risultati positivi, 14 per no-result); cache e cursore rendono progressivi i run successivi. Un errore temporaneo Google viene riprovato dopo circa un'ora, non memorizzato come no-result. La sync album normalizza **solo `RELEASETYPE`** e completa `GENRE` soltanto dove i tag sono assenti o invalidi.
 
-`album_type_sync` legge prima i valori `MUSICBRAINZ_ALBUMTYPE` già presenti sulle tracce e sceglie un unico tipo con priorità `collection` (Compilation) > `soundtrack` > `live` > `remix` > `mixtape` > altri tipi validi > `single` > `ep` > `album`. Se nessuna traccia ha un tipo valido, risolve i primary/secondary type del release-group MusicBrainz via MBID o ricerca esatta artista+titolo; se MusicBrainz non risponde o non trova un match, usa Deezer + TheAudioDB e scrive soltanto quando i due cataloghi concordano. Non deduce `album`, `single` o `ep` dal numero di tracce. I frammenti non validi/corrotti (per esempio `a` o `e`) vengono rimossi. Se nessuna fonte conferma il tipo, il log separa gli album `pending`, `deferred` e `ambiguous`. Le cartelle multi-disco condividono lo stesso tipo. Gli album con tipo mancante/incoerente vengono elaborati per primi; tra questi, vengono prima quelli senza artwork.
+Per recuperare gli anni mancanti senza generare playlist, prova prima un'anteprima e poi applica:
 
-Per l'artwork, `MISSING_ARTWORK_MUSICBRAINZ_TIMEOUT` controlla separatamente le query MusicBrainz e le immagini Cover Art Archive (predefinito 60s); `MISSING_ARTWORK_REQUEST_TIMEOUT` resta il timeout degli altri cataloghi (predefinito 15s). Le fonti per le nuove copertine sono Apple/iTunes, Deezer, TheAudioDB e Wikimedia Commons; le immagini da cataloghi indipendenti devono concordare visivamente. Cover Art Archive/MusicBrainz vengono usati quando sono disponibili MBID affidabili. Queste fonti non richiedono API a pagamento o credenziali Spotify. Google Images resta solo una proposta di revisione, non conta come secondo catalogo indipendente.
+```bash
+python3 exportify_to_m3u.py --metadata-exhaustive --dry-run
+python3 exportify_to_m3u.py --metadata-exhaustive
+```
 
-MusicBrainz può restituire `429`, `503` o errori di rete: in questo caso soltanto `date_heal` mette in pausa la ricerca delle date e riprende da checkpoint/cursore. `album_type_sync` continua comunque: conserva la priorità dei tag locali e usa i due cataloghi gratuiti come fallback soltanto sugli album senza tipo. `--metadata-exhaustive` esegue queste due attività senza la pipeline playlist: date via MusicBrainz e tipi da tag/cataloghi gratuiti. Non usare `--sync-only` per questo lavoro: la modalità quotidiana leggera salta intenzionalmente la manutenzione di date e tipi.
+La prima esecuzione può usare fino a 120 nuove ricerche Apple/Deezer e 60 query Google Search; i run successivi continuano con gli album non ancora consultati. Google Search viene utilizzato solo dopo il no-match dei cataloghi e richiede fonti autorevoli o conferma indipendente. La cache degli export viene ricostruita solo quando i CSV cambiano. Gli anni ambigui non vengono indovinati.
+
+`album_type_sync` legge `RELEASETYPE` per ogni traccia e usa `MUSICBRAINZ_ALBUMTYPE` solo come recupero legacy quando il campo canonico non contiene un valore valido. Prima del tipo album fa un voto per traccia: il valore prevalente evita che un solo tag errato `single` trasformi un intero album in singolo; in caso di parità usa la priorità `collection` (Compilation) > `soundtrack` > `live` > `remix` > `mixtape` > altri tipi validi > `single` > `ep` > `album`. In scrittura elimina completamente il campo MusicBrainz e ogni suo alias, lasciando un solo valore in `RELEASETYPE`. Se mancano prove locali, risolve i primary/secondary type del release-group MusicBrainz via MBID o ricerca esatta artista+titolo; se MusicBrainz non risponde o non trova un match, usa Deezer + TheAudioDB e scrive soltanto quando i due cataloghi concordano. MusicBrainz riverifica anche i tag già marcati `Single`/`EP` tramite il release-group esatto artista+album e può riclassificarli quando il gruppo è ufficialmente `Album`; per le edizioni anniversario controlla sia il titolo numerato sia il titolo del release-group originale (ad esempio `Bad 25th Anniversary` -> `Bad`). Una classificazione `Album` verificata da MusicBrainz non viene poi sovrascritta da un risultato Google Search discordante. Google Search verifica inoltre i tipi ancora sospetti e gli album nelle cartelle riconoscibili come soundtrack videoludiche; accetta soltanto un tipo esplicito da dominio autorevole o corroborato da almeno due domini indipendenti. Le cue locali `soundtrack`/`OST` correggono anche tag esistenti generici/Single/EP; la parola isolata `single` nel nome album non viene usata come prova. In assenza di fonte affidabile assegna il default neutro `album`, quindi non lascia il tipo vuoto. I frammenti non validi/corrotti (per esempio `a` o `e`) vengono rimossi. `genre_sync` recupera `GENRE` dai tag esistenti dello stesso album, poi dai cataloghi gratuiti e dal consenso artista locale; se non esiste alcuna evidenza affidabile rimuove i placeholder e lascia `GENRE` vuoto. Non sovrascrive i generi già presenti sulle singole tracce. Le cartelle multi-disco condividono lo stesso tipo e il recupero dei generi. Gli album con tipo/genere mancante o incoerente vengono elaborati per primi; tra questi, vengono prima quelli senza artwork.
+
+Per l'artwork, `MISSING_ARTWORK_MUSICBRAINZ_TIMEOUT` controlla separatamente le query MusicBrainz e le immagini Cover Art Archive (predefinito 60s); `MISSING_ARTWORK_REQUEST_TIMEOUT` resta il timeout degli altri cataloghi (predefinito 15s). Le fonti per le nuove copertine sono Apple/iTunes, Deezer, TheAudioDB e Wikimedia Commons; le immagini da cataloghi indipendenti devono concordare visivamente. Cover Art Archive/MusicBrainz vengono usati quando sono disponibili MBID affidabili. Queste fonti non richiedono API a pagamento o credenziali Spotify. Google Images può salvare una nuova cover mancante come ultimo fallback dopo i cataloghi; non conta come secondo catalogo indipendente e non sostituisce copertine locali già sane.
+
+MusicBrainz può restituire `429`, `503` o errori di rete: in questo caso soltanto `date_heal` mette in pausa la ricerca delle date originali e riprende da checkpoint/cursore. Le date release già recuperate da Exportify/Apple/Deezer/Google Search restano valide in `DATE`/`RELEASEDATE` e non vengono promosse a `ORIGINALDATE`. `album_type_sync` + `genre_sync` continua comunque: usa tag locali, cataloghi gratuiti e fallback `album` per il tipo release; per GENRE rimuove i placeholder senza inventare un'etichetta. `--metadata-exhaustive` esegue queste attività senza la pipeline playlist: date via Exportify/cataloghi/Google Search/OST curate e ricerca dell'original year MusicBrainz, oltre al completamento dei tipi/genere con Google Search come fallback release type. Non usare `--sync-only` per questo lavoro: la modalità quotidiana leggera salta intenzionalmente la manutenzione massiva di metadata.
 
 ## 8. Diagnostica e manutenzione selettiva
 
@@ -391,6 +971,7 @@ Usa sempre la parte host a sinistra dei due punti del bind mount, non `/data/nav
 |---|---|
 | `NAME_TRANSLATIONS` | Nome inglese/latino ufficiale per matching e ricerca. |
 | `NAME_FIXES` | Alias o romanizzazione corretta manualmente. |
+| `TRACK_ALIASES` | Associa una traccia Spotify a un file locale quando i titoli non sono traducibili automaticamente; viene popolata dopo match forti. |
 | `ARTIST_CANONICAL_NAMES` | Grafia canonica da scrivere nei tag, comprese le forme bilingui. |
 | `ALIASES` | Ponte direzionale fra grafia Spotify e grafia locale. |
 | `ARTIST_GROUPS` | Equivalenze bidirezionali fra nomi dello stesso artista; non unire collaboratori distinti. |
@@ -402,7 +983,7 @@ Usa sempre la parte host a sinistra dei due punti del bind mount, non `/data/nav
 | `FETCH_IGNORED_USERS` | Utenti per cui saltare il fetch automatico, senza ignorare gli export locali. |
 | `SPOTIFY_LOCAL_PROXY` | Configurazione per MP3 proxy e playlist Local Files (`auto_sync` abilita la scansione automatica in `--all`). |
 
-Le regole hanno scopi distinti: `ARTIST_CANONICAL_NAMES` decide la grafia tag, `NAME_TRANSLATIONS` / `NAME_FIXES` forniscono alias per ricerca e matching, `ARTIST_GROUPS` dichiara equivalenze bidirezionali e `ALIASES` collega una grafia Spotify a quella locale in una sola direzione.
+Le regole hanno scopi distinti: `ARTIST_CANONICAL_NAMES` decide la grafia tag, `NAME_TRANSLATIONS` / `NAME_FIXES` forniscono alias per ricerca e matching, `TRACK_ALIASES` collega una singola traccia Spotify al file locale preciso, `ARTIST_GROUPS` dichiara equivalenze bidirezionali e `ALIASES` collega una grafia Spotify a quella locale in una sola direzione.
 
 ### Spotify Local Files: MP3 proxy per file non supportati
 
